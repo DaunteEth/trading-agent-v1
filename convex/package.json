@@ -1,0 +1,14 @@
+{
+	"name": "@agent-money/convex",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"codegen": "convex codegen",
+		"deploy": "convex deploy",
+		"dev": "convex dev"
+	},
+	"dependencies": {
+		"convex": "^1.13.0"
+	}
+}

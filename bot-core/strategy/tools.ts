@@ -1,0 +1,323 @@
+import { config } from "../lib/config";
+import type { StrategySnapshot } from "../lib/types";
+
+export interface SignalInput {
+	priceHistory: number[];
+	timestamps: number[];
+	cooldownUntil: number | null;
+	positionSize?: number;
+	minPositionStep?: number;
+	openRiskFraction?: number | null;
+}
+
+const SHORT_WINDOW_MS = 20_000; // 20 seconds
+const LONG_WINDOW_MS = 90_000; // 90 seconds
+const MIN_HISTORY = config.strategy.minSamples ?? 120;
+const VOLATILITY_MAX = 0.001; // 0.10 %
+const VOLATILITY_MIN = config.strategy.volatilityFloor; // e.g. 0.03 %
+const MOMENTUM_BUY_THRESHOLD = 0.00018; // 0.018 %
+const MOMENTUM_SELL_THRESHOLD = -MOMENTUM_BUY_THRESHOLD;
+const MOMENTUM_LONG_CONFIRMATION = MOMENTUM_BUY_THRESHOLD / 2;
+const EPSILON = 1e-8;
+const SUPPORT_RESISTANCE_LOOKBACK =
+	Math.max(config.strategy.supportResistanceLookbackSamples ?? 240, MIN_HISTORY);
+const SUPPORT_PERCENTILE = config.strategy.supportPercentile ?? 0.15;
+const RESISTANCE_PERCENTILE = config.strategy.resistancePercentile ?? 0.85;
+const MIN_RISK_REWARD = config.strategy.minRiskReward ?? 3;
+const MIN_RISK_DISTANCE_PCT = Math.max(
+	config.strategy.minRiskDistancePct ?? 0.0005,
+	0.0001,
+);
+
+export function computeStrategySnapshot(input: SignalInput): StrategySnapshot {
+	const {
+		priceHistory,
+		timestamps,
+		cooldownUntil,
+		positionSize = 0,
+		minPositionStep = 0.05,
+	} = input;
+
+	const latestIdx = priceHistory.length - 1;
+	const latestPrice = priceHistory.at(-1) ?? 0;
+	const latestTs = timestamps.at(-1) ?? 0;
+
+	const findIndexForWindow = (windowMs: number) => {
+		const target = latestTs - windowMs;
+		for (let i = timestamps.length - 1; i >= 0; i--) {
+			if (timestamps[i] <= target) {
+				return i;
+			}
+		}
+		return 0;
+	};
+
+	const shortIdx = findIndexForWindow(SHORT_WINDOW_MS);
+	const longIdx = findIndexForWindow(LONG_WINDOW_MS);
+
+	const shortBase = priceHistory[shortIdx] ?? latestPrice;
+	const longBase = priceHistory[longIdx] ?? latestPrice;
+	const startPrice = priceHistory[0] ?? latestPrice;
+
+	const momentumShort = shortBase ? (latestPrice - shortBase) / shortBase : 0;
+	const momentumLong = longBase ? (latestPrice - longBase) / longBase : 0;
+	const priceChangePct = startPrice ? (latestPrice - startPrice) / startPrice : 0;
+
+	const volatility = calculateVolatility(priceHistory.slice(-60));
+	const cooldownActive = Boolean(cooldownUntil && cooldownUntil > Date.now());
+	const hasPosition = positionSize > minPositionStep / 2;
+	const openRiskFraction =
+		typeof input.openRiskFraction === "number"
+			? Math.max(0, input.openRiskFraction)
+			: null;
+
+	let signal: StrategySnapshot["signal"] = "HOLD";
+	let confidence = 0;
+
+	const momentumScore = momentumShort;
+	const withinVolatilityRange =
+		volatility <= VOLATILITY_MAX && volatility >= VOLATILITY_MIN;
+	const sufficientHistory = priceHistory.length >= MIN_HISTORY;
+	const lotUnit = Math.max(config.strategy.minLotSize, minPositionStep);
+	const positionWeight = Math.min(1, positionSize / Math.max(lotUnit, EPSILON));
+	const sampleRatio = Math.min(
+		1,
+		priceHistory.length / Math.max(MIN_HISTORY, 1),
+	);
+	const volatilityRange = Math.max(VOLATILITY_MAX - VOLATILITY_MIN, EPSILON);
+	const rawVolatilityStrength =
+		(volatility - VOLATILITY_MIN) / volatilityRange;
+	const volatilityStrength = Math.min(
+		1,
+		Math.max(rawVolatilityStrength, 0),
+	);
+	const lookbackSamples = Math.min(
+		priceHistory.length,
+		Math.max(SUPPORT_RESISTANCE_LOOKBACK, 1),
+	);
+	const recentPrices =
+		lookbackSamples > 0
+			? priceHistory.slice(-lookbackSamples).filter(Number.isFinite)
+			: [];
+	const supportLevel =
+		recentPrices.length > 0
+			? quantile(recentPrices, SUPPORT_PERCENTILE)
+			: null;
+	const resistanceLevel =
+		recentPrices.length > 0
+			? quantile(recentPrices, RESISTANCE_PERCENTILE)
+			: null;
+	const minRiskDistance = latestPrice * MIN_RISK_DISTANCE_PCT;
+	const stopPrice = deriveStopPrice(
+		latestPrice,
+		supportLevel,
+		minRiskDistance,
+	);
+	const targetPrice = deriveTargetPrice(
+		latestPrice,
+		resistanceLevel,
+		minRiskDistance,
+	);
+	let riskRewardRatio: number | null = null;
+	if (
+		stopPrice !== null &&
+		targetPrice !== null &&
+		targetPrice > latestPrice &&
+		stopPrice < latestPrice
+	) {
+		const risk = latestPrice - stopPrice;
+		const reward = targetPrice - latestPrice;
+		if (risk > EPSILON && reward > EPSILON) {
+			riskRewardRatio = reward / risk;
+		}
+	}
+	const riskRewardSatisfied =
+		riskRewardRatio !== null && riskRewardRatio >= MIN_RISK_REWARD;
+	const riskLimitReached =
+		openRiskFraction !== null &&
+		openRiskFraction >= config.risk.maxOpenRiskFraction - 1e-4;
+	let riskRewardGate = false;
+	let openRiskGate = false;
+
+	if (!cooldownActive && withinVolatilityRange && sufficientHistory) {
+		if (
+			!hasPosition &&
+			momentumShort >= MOMENTUM_BUY_THRESHOLD &&
+			momentumLong >= MOMENTUM_LONG_CONFIRMATION
+		) {
+			signal = "BUY";
+			const momentumStrength = Math.min(
+				1,
+				Math.max(
+					0,
+					(momentumShort - MOMENTUM_BUY_THRESHOLD) /
+						MOMENTUM_BUY_THRESHOLD,
+				),
+			);
+			const blended =
+				momentumStrength *
+				Math.max(volatilityStrength, 0.05) *
+				Math.max(sampleRatio, 0.1);
+			confidence = Math.round(100 * Math.min(1, Math.sqrt(blended)));
+		} else if (
+			hasPosition &&
+			momentumShort <= MOMENTUM_SELL_THRESHOLD &&
+			momentumLong <= -MOMENTUM_LONG_CONFIRMATION
+		) {
+			signal = "SELL";
+			const absShort = Math.abs(momentumShort);
+			const momentumStrength = Math.min(
+				1,
+				Math.max(
+					0,
+					(absShort - Math.abs(MOMENTUM_SELL_THRESHOLD)) /
+						Math.abs(MOMENTUM_SELL_THRESHOLD),
+				),
+			);
+			const inventoryStrength = Math.min(1, Math.max(positionWeight, 0.1));
+			const blended =
+				momentumStrength *
+				Math.max(volatilityStrength, 0.05) *
+				Math.max(sampleRatio, 0.1) *
+				inventoryStrength;
+			confidence = Math.round(100 * Math.min(1, Math.sqrt(blended)));
+		}
+	}
+	if (signal === "BUY" && !riskRewardSatisfied) {
+		signal = "HOLD";
+		confidence = 0;
+		riskRewardGate = true;
+	}
+	if (signal === "BUY" && riskLimitReached) {
+		signal = "HOLD";
+		confidence = 0;
+		openRiskGate = true;
+	}
+	confidence = Math.max(0, Math.min(confidence, 100));
+
+	const notes = [
+		`short=${(momentumShort * 100).toFixed(3)}%`,
+		`long=${(momentumLong * 100).toFixed(3)}%`,
+		`vol=${(volatility * 100).toFixed(3)}%`,
+		`samples=${priceHistory.length}`,
+		cooldownActive ? "cooldown=ON" : "cooldown=OFF",
+		`position=${positionSize.toFixed(4)}`,
+		riskRewardRatio !== null
+			? `rr=${riskRewardRatio.toFixed(2)}`
+			: "rr=n/a",
+		`tf=${historyDurationSec(timestamps, lookbackSamples).toFixed(1)}s`,
+		supportLevel !== null ? `support=${supportLevel.toFixed(2)}` : null,
+		resistanceLevel !== null ? `resist=${resistanceLevel.toFixed(2)}` : null,
+		riskRewardGate ? "rrGate=ON" : null,
+		openRiskGate ? "riskLimit=ON" : null,
+	]
+		.filter(Boolean)
+		.join(" ");
+
+	let targetPositionSize = positionSize;
+	if (signal === "SELL" && hasPosition) {
+		const flattenFraction = config.risk.sellFlattenFraction;
+		const flattened = Math.max(0, positionSize * (1 - flattenFraction));
+		targetPositionSize =
+			Math.abs(momentumLong) >= config.strategy.sellFullExitMomentumLong
+				? 0
+				: flattened;
+	}
+
+	return {
+		signal,
+		momentumShort,
+		momentumLong,
+		momentumScore,
+		volatility,
+		priceChangePct,
+		confidence,
+		cooldownActive,
+		notes,
+		targetPositionSize,
+		historySamples: priceHistory.length,
+		historyDurationSec: historyDurationSec(timestamps, priceHistory.length),
+		supportLevel,
+		resistanceLevel,
+		stopPrice,
+		targetPrice,
+		riskRewardRatio,
+		openRiskFraction,
+	};
+}
+
+function calculateVolatility(prices: number[]): number {
+	if (prices.length < 2) return 0;
+	const returns: number[] = [];
+	for (let i = 1; i < prices.length; i++) {
+		const prev = prices[i - 1];
+		const current = prices[i];
+		if (prev > 0) {
+			returns.push(Math.log(current / prev));
+		}
+	}
+	if (!returns.length) return 0;
+	const mean =
+		returns.reduce((acc, value) => acc + value, 0) / returns.length;
+	const variance =
+		returns.reduce((acc, value) => acc + (value - mean) ** 2, 0) /
+		Math.max(returns.length - 1, 1);
+	return Math.sqrt(variance);
+}
+
+function quantile(values: number[], percentile: number): number | null {
+	if (!values.length) return null;
+	const sorted = [...values].sort((a, b) => a - b);
+	const clamped = Math.min(Math.max(percentile, 0), 1);
+	const index = (sorted.length - 1) * clamped;
+	const lower = Math.floor(index);
+	const upper = Math.ceil(index);
+	if (lower === upper) {
+		return sorted[lower];
+	}
+	const fraction = index - lower;
+	return sorted[lower] + (sorted[upper] - sorted[lower]) * fraction;
+}
+
+function deriveStopPrice(
+	latestPrice: number,
+	supportLevel: number | null,
+	minDistance: number,
+): number | null {
+	if (!(latestPrice > 0)) return null;
+	const baseline = latestPrice - Math.max(minDistance, EPSILON);
+	if (baseline <= 0) {
+		return Math.max(latestPrice * 0.5, EPSILON);
+	}
+	if (supportLevel === null) {
+		return baseline;
+	}
+	const candidate = Math.min(supportLevel, baseline);
+	return candidate > 0 ? candidate : baseline;
+}
+
+function deriveTargetPrice(
+	latestPrice: number,
+	resistanceLevel: number | null,
+	minDistance: number,
+): number | null {
+	if (!(latestPrice > 0)) return null;
+	const baseline = latestPrice + Math.max(minDistance, EPSILON);
+	if (resistanceLevel === null) {
+		return baseline;
+	}
+	const candidate = Math.max(resistanceLevel, baseline);
+	return candidate > latestPrice ? candidate : baseline;
+}
+
+function historyDurationSec(
+	timestamps: number[],
+	sampleCount: number,
+): number {
+	if (timestamps.length < 2 || sampleCount <= 1) return 0;
+	const end = timestamps.at(-1) ?? 0;
+	const startIndex = Math.max(0, timestamps.length - sampleCount);
+	const start = timestamps[startIndex] ?? end;
+	if (!end || !start || end <= start) return 0;
+	return (end - start) / 1000;
+}

@@ -1,0 +1,36 @@
+{
+	"name": "agent-money",
+	"version": "0.1.0",
+	"private": true,
+	"packageManager": "pnpm@9.0.0",
+	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
+		"dev:bot": "tsx bot-core/main.ts",
+		"test": "vitest",
+		"lint": "biome check .",
+		"format": "biome format .",
+		"convex:codegen": "pnpm --filter @agent-money/convex codegen",
+		"convex:deploy": "pnpm --filter @agent-money/convex deploy",
+		"logs:agent-runs": "tsx scripts/show-agent-runs.ts",
+		"summary:trades": "tsx scripts/summarize-trades.ts",
+		"reset:paper": "tsx scripts/reset-paper-state.ts"
+	},
+	"dependencies": {
+		"@openai/agents": "^0.2.0",
+		"convex": "^1.13.0",
+		"dotenv": "^16.4.5",
+		"eventemitter3": "^5.0.1",
+		"uuid": "^9.0.1",
+		"ws": "^8.18.0",
+		"zod": "^3.23.8"
+	},
+	"devDependencies": {
+		"@types/node": "^20.16.5",
+		"@types/ws": "^8.5.10",
+		"@types/uuid": "^9.0.7",
+		"@biomejs/biome": "^1.8.0",
+		"tsx": "^4.15.7",
+		"typescript": "^5.6.3",
+		"vitest": "^2.1.3"
+	}
+}
