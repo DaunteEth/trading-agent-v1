@@ -138,6 +138,15 @@ export function computeStrategySnapshot(input: SignalInput): StrategySnapshot {
 		openRiskFraction >= config.risk.maxOpenRiskFraction - 1e-4;
 	let riskRewardGate = false;
 	let openRiskGate = false;
+	const buyMomentumSatisfied =
+		!hasPosition &&
+		momentumShort >= MOMENTUM_BUY_THRESHOLD &&
+		momentumLong >= MOMENTUM_LONG_CONFIRMATION;
+	const sellMomentumSatisfied =
+		hasPosition &&
+		momentumShort <= MOMENTUM_SELL_THRESHOLD &&
+		momentumLong <= -MOMENTUM_LONG_CONFIRMATION;
+	let momentumGate = false;
 
 	if (!cooldownActive && withinVolatilityRange && sufficientHistory) {
 		if (
@@ -193,6 +202,13 @@ export function computeStrategySnapshot(input: SignalInput): StrategySnapshot {
 		confidence = 0;
 		openRiskGate = true;
 	}
+	if (signal === "HOLD" && !cooldownActive) {
+		if (!hasPosition && !buyMomentumSatisfied) {
+			momentumGate = true;
+		} else if (hasPosition && !sellMomentumSatisfied) {
+			momentumGate = true;
+		}
+	}
 	confidence = Math.max(0, Math.min(confidence, 100));
 
 	const notes = [
@@ -237,12 +253,20 @@ export function computeStrategySnapshot(input: SignalInput): StrategySnapshot {
 		targetPositionSize,
 		historySamples: priceHistory.length,
 		historyDurationSec: historyDurationSec(timestamps, priceHistory.length),
+		lastPrice: Number.isFinite(latestPrice) && latestPrice > 0 ? latestPrice : null,
 		supportLevel,
 		resistanceLevel,
 		stopPrice,
 		targetPrice,
 		riskRewardRatio,
 		openRiskFraction,
+		riskRewardGate,
+		openRiskGate,
+		volatilityGate: !withinVolatilityRange,
+		historyGate: !sufficientHistory,
+		momentumGate,
+		momentumShortThreshold: MOMENTUM_BUY_THRESHOLD,
+		momentumLongThreshold: MOMENTUM_LONG_CONFIRMATION,
 	};
 }
 

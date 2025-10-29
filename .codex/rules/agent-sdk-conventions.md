@@ -19,6 +19,7 @@ The trading agent relies on predictable OpenAI Agents SDK patterns to stay safe,
 - Attach output guardrails or schema validation when the agent must return structured summaries.
 - Use `needsApproval: true` for any tool that could modify configuration, deploy, or send real orders (future live trading scenarios).
 - On tool failure or stale data, the agent must return `hold` (no trade). Document this fallback and enforce it in the instructions.
+- The runner normalises HOLD logs using the latest `compute_signal` snapshot; never depend on GPT-authored prose for audit-critical metrics (risk/reward, support/resistance, last price).
 
 ## 4. Context Management
 - Each run operates statelessly aside from market buffers; no long-lived conversation thread is required.

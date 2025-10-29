@@ -16,6 +16,7 @@ This document explains how our Hyperliquid paper-trading bot uses the OpenAI Age
    Wraps GPT-4.1 with tightly scoped instructions and three primary tools (`get_market_info`, `compute_signal`, `execute_trade`). Responsible for generating trade intents and rationale. Max turns are capped at five (both runner default and per-run override) so the agent can perform volatility/risk re-checks without tripping `MaxTurnsExceededError`.
 4. **Strategy Filters** (`bot-core/strategy/tools.ts`)  
    Houses deterministic signal generation (20s/90s momentum windows, log-return volatility caps, cooldown handling, portfolio-aware SELL gating, and support/resistance derived risk–reward screening) used by the agent through tool calls. Filters are configurable and unit-tested.
+   - Snapshots now include `lastPrice`, explicit risk/reward gate flags, and are the sole source for HOLD rationales.
 5. **Execution & Risk Module** (`bot-core/execution/executor.ts`)  
    Simulates fills at best available price, enforces per-ticker unit caps, open-risk guardrails, and FIFO lot accounting. BUY requests are rejected when `openRisk / equity` breaches the configured ceiling or the deterministic risk–reward check fails; SELL requests can scale beyond the nominal 0.1 lot to flatten exposure or fully exit when long-horizon momentum deteriorates.
    - Each trade snapshot now captures `cadence`, `balanceAfter`, `equityAfter`, `openRiskAfter`, and the full post-trade lot stack so Convex mirrors in-memory state.
@@ -30,9 +31,10 @@ This document explains how our Hyperliquid paper-trading bot uses the OpenAI Age
 2. The live runner schedules both high (default 1s) and medium (default 5min) cadences, throttling or skipping when backpressure spikes.
 3. Each cadence triggers `runDecisionLoop`. High cadence targets tactical fills, medium cadence reviews broader state and logs rich `HOLD` rationales with signal diagnostics; both cadences write to Convex.
 4. The execution module validates risk (unit caps, open-risk ceiling, volatility floor, support/resistance risk–reward) before simulating paper fills, then updates portfolio state and records the action. SELL signals may expand size automatically to achieve the recommended target exposure.
-5. Agent rationales emitted to the logs must surface support/stop, resistance/target, open-risk utilisation, and the deterministic risk–reward score so downstream monitors can audit every decision.
+5. Agent rationales emitted to the logs must surface support/stop, resistance/target, open-risk utilisation, and the deterministic risk–reward score so downstream monitors can audit every decision. HOLD outputs are now normalised by the runner using the latest `compute_signal` snapshot, guaranteeing the printed metrics (including `lastPrice`) match the deterministic filters rather than GPT paraphrasing.
 6. Convex stores trades, agent runs, and cadence summaries so dashboards and analyzers have consistent sources.
 7. Analysis jobs (and dashboards) read Convex data to compute KPIs, which inform prompt updates and manual oversight.
+8. A scheduled Convex cron (`mediumCadenceDryRun`) inserts deterministic HOLD runs every 15 minutes so dashboards and audits can verify formatter stability without relying on live market triggers.
 
 ## Cadence Monitoring Dashboard
 - `cadenceSummaries` (Convex) stores per-cadence decision counts and backpressure snapshots.  
@@ -77,6 +79,8 @@ This document explains how our Hyperliquid paper-trading bot uses the OpenAI Age
 - Bot state snapshots (balance, realized P&L, open risk, per-coin positions) are persisted to Convex after every paper trade; inspect with `pnpm summary:trades` or by querying `api.functions.botState.getLatest`.
 - The ticker registry persists in the Convex `tickers` table. Use the `TickerRegistry` helper or call `api.functions.tickers.updateTickerState` to activate/deactivate markets without redeploying; `HYPERLIQUID_COINS` provides an override at boot.
 - `pnpm summary:trades` includes aggregate realised P&L per market plus the latest paper balance/equity taken directly from Convex logs.
+- HOLD logs printed by the live runner come from the deterministic formatter in `trading-agent.ts`; if the agent outputs free-form rationale, the runner replaces it with snapshot-derived metrics to avoid hallucinated risk/reward numbers.
+- Convex cronjobs: `dailyAnalysis`, `cadenceSnapshot`, and `mediumCadenceDryRun` (new) – ensure the cron worker is deployed whenever you reset the Convex project so scheduled dry runs continue feeding dashboards.
 - Use `pnpm reset:paper [--balance <usd>] [--chunk <size>]` to wipe historic trades, cadence summaries, agent runs, and refresh the paper balance (defaults to 1000 USDC). Ensure no live runner is active while resetting; the script iteratively clears in convex-safe chunks and repopulates `botState`.
 - When prompting the trading agent manually, ensure final trade confirmations use the real coin ticker (e.g., `Executed BUY 0.1 ETH`) so downstream parsers and logs stay consistent.
 - Always verify paper trading behaviour before setting `HYPERLIQUID_ENABLE_EXECUTION=true`. Capital tracking relies on the paper portfolio unless you explicitly enable live fills.

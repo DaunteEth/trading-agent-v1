@@ -1,2 +1,67 @@
-
+# Environment files
+.env
 .env.local
+.env.*.local
+
+# Dependency directories
+node_modules/
+.pnpm/
+bower_components/
+
+# Build output
+dist/
+build/
+out/
+coverage/
+lib/
+tmp/
+temp/
+.cache/
+.next/
+.next/cache/
+.vite/
+.hugo_build.lock
+*.tsbuildinfo
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+log/
+
+# Misc
+.DS_Store
+*.log
+*.swp
+*.swo
+*.env.*
+.idea/
+.vscode/
+*.tgz
+.sass-cache/
+.nyc_output/
+*.local
+*.pid
+*.seed
+*.pid.lock
+*.gz
+
+# test output
+test-results/
+coverage/
+*.lcov
+
+# TypeScript
+*.tsbuildinfo
+
+# Mac system files
+*.DS_Store
+
+# Optional: ignore package manager files
+yarn.lock
+package-lock.json
+pnpm-lock.yaml
+# End of Selection
+```

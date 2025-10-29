@@ -1,8 +1,6 @@
 import { config as loadEnv } from "dotenv";
-import { ConvexHttpClient } from "convex/browser";
-
-async function clearTable(client: ConvexHttpClient, tableName: string) {
-  const response = await fetch(`${client.baseUrl}/api/streaming_import/clear_tables`, {
+async function clearTable(baseUrl: string, tableName: string) {
+  const response = await fetch(`${baseUrl}/api/streaming_import/clear_tables`, {
     method: "PUT",
     headers: {
       "Content-Type": "application/json",
@@ -29,9 +27,9 @@ async function main() {
     throw new Error("Usage: tsx scripts/delete-convex-collection.ts <table> [table...] ");
   }
 
-  const client = new ConvexHttpClient(url);
+  const baseUrl = url.replace(/\/$/, "");
   for (const table of tables) {
-    await clearTable(client, table);
+    await clearTable(baseUrl, table);
     console.log(`Cleared table: ${table}`);
   }
 }

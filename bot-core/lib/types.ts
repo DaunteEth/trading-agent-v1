@@ -31,12 +31,20 @@ export interface StrategySnapshot {
 	targetPositionSize?: number;
 	historySamples: number;
 	historyDurationSec: number;
+	lastPrice: number | null;
 	supportLevel: number | null;
 	resistanceLevel: number | null;
 	stopPrice: number | null;
 	targetPrice: number | null;
 	riskRewardRatio: number | null;
 	openRiskFraction: number | null;
+	riskRewardGate: boolean;
+	openRiskGate: boolean;
+	volatilityGate: boolean;
+	historyGate: boolean;
+	momentumGate: boolean;
+	momentumShortThreshold: number;
+	momentumLongThreshold: number;
 }
 
 export interface PortfolioPosition {

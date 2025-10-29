@@ -21,6 +21,7 @@ import type * as functions_cadence_getCadenceDashboard from "../functions/cadenc
 import type * as functions_cadence_getRecentSummaries from "../functions/cadence/getRecentSummaries.js";
 import type * as functions_cadence_logSummary from "../functions/cadence/logSummary.js";
 import type * as functions_cron_logCadenceSnapshot from "../functions/cron/logCadenceSnapshot.js";
+import type * as functions_cron_logMediumDryRun from "../functions/cron/logMediumDryRun.js";
 import type * as functions_cron_runDailyAnalysis from "../functions/cron/runDailyAnalysis.js";
 import type * as functions_maintenance_resetPaperState from "../functions/maintenance/resetPaperState.js";
 import type * as functions_metrics_computeMetrics from "../functions/metrics/computeMetrics.js";
@@ -58,6 +59,7 @@ declare const fullApi: ApiFromModules<{
   "functions/cadence/getRecentSummaries": typeof functions_cadence_getRecentSummaries;
   "functions/cadence/logSummary": typeof functions_cadence_logSummary;
   "functions/cron/logCadenceSnapshot": typeof functions_cron_logCadenceSnapshot;
+  "functions/cron/logMediumDryRun": typeof functions_cron_logMediumDryRun;
   "functions/cron/runDailyAnalysis": typeof functions_cron_runDailyAnalysis;
   "functions/maintenance/resetPaperState": typeof functions_maintenance_resetPaperState;
   "functions/metrics/computeMetrics": typeof functions_metrics_computeMetrics;

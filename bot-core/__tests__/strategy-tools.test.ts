@@ -12,6 +12,12 @@ describe("computeStrategySnapshot", () => {
 		expect(snapshot.volatility).toBe(0);
 		expect(snapshot.cooldownActive).toBe(false);
 		expect(snapshot.signal).toBe("HOLD");
+		expect(snapshot.lastPrice).toBeNull();
+		expect(snapshot.volatilityGate).toBe(true);
+		expect(snapshot.historyGate).toBe(true);
+		expect(snapshot.momentumGate).toBe(true);
+		expect(snapshot.momentumShortThreshold).toBeGreaterThan(0);
+		expect(snapshot.momentumLongThreshold).toBeGreaterThan(0);
 	});
 
 	it("produces BUY signal during sustained uptrend when risk/reward is favourable", () => {
@@ -46,6 +52,10 @@ describe("computeStrategySnapshot", () => {
 		expect(snapshot.confidence).toBeGreaterThan(0);
 		expect(snapshot.riskRewardRatio).not.toBeNull();
 		expect(snapshot?.riskRewardRatio ?? 0).toBeGreaterThanOrEqual(3);
+		expect(snapshot.lastPrice).toBeGreaterThan(0);
+		expect(snapshot.volatilityGate).toBe(false);
+		expect(snapshot.historyGate).toBe(false);
+		expect(snapshot.momentumGate).toBe(false);
 	});
 
 	it("produces SELL signal during downtrend when a position exists", () => {
@@ -65,5 +75,7 @@ describe("computeStrategySnapshot", () => {
 		expect(snapshot.signal).toBe("SELL");
 		expect(snapshot.momentumShort).toBeLessThan(0);
 		expect(snapshot.targetPositionSize).toBe(0);
+		expect(snapshot.lastPrice).toBeGreaterThan(0);
+		expect(snapshot.momentumGate).toBe(false);
 	});
 });

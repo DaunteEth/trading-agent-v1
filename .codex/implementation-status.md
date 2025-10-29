@@ -6,7 +6,7 @@
 | Project | Hyperliquid Paper-Trading Bot (Medium/High Frequency) |
 | Team | Agent Money – Trading Automation |
 | Primary Stakeholders | Strategy: TBD, Engineering: TBD, Data: TBD |
-| Last Updated | 2025-10-29 |
+| Last Updated | 2025-10-30 |
 | Environments | Convex Prod Deployment (paper), Hyperliquid Mainnet feed (`wss://api.hyperliquid.xyz/ws`) |
 | Core Models | GPT-4.1 (decision agent), GPT-4.1 mini (analysis, optional) |
 | Source of Truth | Convex tables: `trades`, `analysisReports`, `botState` (with per-trade cadence + balance/equity snapshots) |
@@ -23,6 +23,7 @@
 | Performance Analyzer | Scheduled review (cron or Node task), KPI computation, optional GPT commentary | TBD | In progress | Analyzer now reports per-market win rates, volatility buckets, drawdown; GPT commentary pending |
 | Bot Runner | Event/interval loop, throttle policy, structured logging, error handling | TBD | In progress | High/medium cadence scheduler with global diagnostics in place; next: wire live WS integration gates |
 | Observability & Ops | Convex dashboards, tracing hooks, alert thresholds | TBD | Planned | Define telemetry stack + latency alerting thresholds |
+| Hold Output Normalization | Deterministic formatting for HOLD rationales, snapshot enrichment (lastPrice) | D. Harris | Completed | Trading agent now emits structured HOLD logs; snapshots include `lastPrice` and a scheduled medium dry-run cron audits formatter drift |
 
 ## Feature Status Matrix
 | Feature | Build Status | Verification Status | Last Verification | Notes |
@@ -34,6 +35,7 @@
 | Convex Logging | In progress | Prod integration (2025-10-28) | 2025-10-28 | Replay test + dry-run logs stored in `agentRuns`; runtime uses generated `api.functions.…` references |
 | Performance Review | Scaffolded | Not verified | – | Analyzer cron + metrics stub; hook GPT commentary + utilization |
 | Dashboard/Reporting | In progress | Unit tests (2025-10-28) | 2025-10-28 | Cadence summaries + dashboard query exported via Convex functions |
+| Hold Decision Logging | Completed | Vitest (2025-10-30) | 2025-10-30 | HOLD outputs now derive from deterministic snapshots; risk/reward, support/resistance, last price, and cron-driven dry runs stay in sync |
 
 ## Immediate Next Actions
 - Assign engineering owners + due dates for each epic.
@@ -51,6 +53,7 @@
 - Add unit coverage for ticker alias resolution and dynamic activation events (registry + live runner).
 - Surface analyzer output in dashboard; add alert thresholds once telemetry plan is in place.
 - Backtest support/resistance quantiles and risk/reward threshold against live feed archives to tune defaults.
+- Schedule medium-cadence dry run to validate new HOLD formatter against live data snapshots; wire regression hook into runner tests. ✅ (cron `mediumCadenceDryRun`)
 
 ## Risks & Open Decisions
 - Determine acceptable GPT latency budget per trade decision (target < 1.5s).
@@ -76,3 +79,4 @@
 - 2025-10-28 – Introduced Convex-backed ticker registry with dynamic runner activations, extended symbol aliases, and indexed maintenance mutation paths to avoid read-limit faults.
 - 2025-10-28 – Implemented volatility floor + adaptive SELL exits, enforced per-coin unit caps and open-risk gating, extended performance analyzer with per-market KPIs, and refreshed docs/tests accordingly.
 - 2025-10-29 – Added support/resistance derived risk-reward screening to strategy tools, updated trading-agent prompts/tool wiring (maxTurns=5), refreshed Vitest coverage, and ran `pnpm reset:paper` to baseline the paper portfolio.
+- 2025-10-30 – Captured `lastPrice` in strategy snapshots, replaced LLM HOLD prose with deterministic formatter, scheduled medium cadence dry-run cron `mediumCadenceDryRun`, and updated docs/tests accordingly.

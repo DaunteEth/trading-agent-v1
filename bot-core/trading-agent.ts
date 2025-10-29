@@ -46,6 +46,157 @@ async function recordToolCall<T>(
 	return output;
 }
 
+function formatPercent(value: number | null | undefined, digits = 3): string {
+	if (value === null || value === undefined || !Number.isFinite(value)) {
+		return "n/a";
+	}
+	return `${(value * 100).toFixed(digits)}%`;
+}
+
+function formatNumber(value: number | null | undefined, digits = 2): string {
+	if (value === null || value === undefined || !Number.isFinite(value)) {
+		return "n/a";
+	}
+	return value.toFixed(digits);
+}
+
+function formatPrice(value: number | null | undefined, digits = 5): string {
+	if (value === null || value === undefined || !Number.isFinite(value)) {
+		return "n/a";
+	}
+	return value.toFixed(digits);
+}
+
+function describeHoldReasons(snapshot: StrategySnapshot): string {
+	const reasons: string[] = [];
+	const minRiskReward = config.strategy.minRiskReward ?? 3;
+
+	if (snapshot.riskRewardGate) {
+		const rr = formatNumber(snapshot.riskRewardRatio, 2);
+		reasons.push(`Risk/reward ${rr} < ${minRiskReward.toFixed(2)}`);
+	} else if (
+		snapshot.riskRewardRatio !== null &&
+		snapshot.riskRewardRatio < minRiskReward
+	) {
+		reasons.push(
+			`Risk/reward ${snapshot.riskRewardRatio.toFixed(
+				2,
+			)} < ${minRiskReward.toFixed(2)}`,
+		);
+	}
+
+	if (snapshot.openRiskGate) {
+		reasons.push(
+			`Open risk utilisation ${formatPercent(snapshot.openRiskFraction, 2)} ≥ ${formatPercent(
+				config.risk.maxOpenRiskFraction,
+				2,
+			)}`,
+		);
+	}
+
+	if (snapshot.cooldownActive) {
+		reasons.push("Cooldown active");
+	}
+
+	if (snapshot.volatilityGate) {
+		const volatilityFloor = config.strategy.volatilityFloor;
+		reasons.push(
+			`Volatility ${formatPercent(snapshot.volatility, 3)} below floor ${formatPercent(
+				volatilityFloor,
+				3,
+			)}`,
+		);
+	}
+
+	if (snapshot.historyGate) {
+		reasons.push("Insufficient price history for deterministic filters");
+	}
+
+	if (snapshot.momentumGate) {
+		reasons.push(
+			[
+				"Momentum thresholds not met",
+				`short=${formatPercent(snapshot.momentumShort, 3)} (needs ≥ ${formatPercent(
+					snapshot.momentumShortThreshold,
+					3,
+				)})`,
+				`long=${formatPercent(snapshot.momentumLong, 3)} (needs ≥ ${formatPercent(
+					snapshot.momentumLongThreshold,
+					3,
+				)})`,
+			].join(" | "),
+		);
+	}
+
+	if (snapshot.confidence === 0 && !snapshot.cooldownActive) {
+		reasons.push("Momentum filters neutral (confidence 0)");
+	}
+
+	if (snapshot.riskRewardRatio === null) {
+		reasons.push("Missing structural edge (support/resistance insufficient)");
+	}
+
+	if (reasons.length === 0) {
+		return "Deterministic filters did not detect a tradable edge.";
+	}
+
+	return reasons.join("; ");
+}
+
+function formatHoldSummary(
+	snapshot: StrategySnapshot,
+	options: { coin?: string; cadence?: CadenceLabel } = {},
+): string {
+	const { coin, cadence } = options;
+
+	const metricsHeader = coin ? `Metrics (${coin}):` : "Metrics:";
+	const historyLabel =
+		snapshot.historyDurationSec > 0
+			? `${snapshot.historyDurationSec.toFixed(1)}s`
+			: "n/a";
+
+	const lines = [
+		"Signal: HOLD",
+		"",
+		metricsHeader,
+		`- price: ${formatPrice(snapshot.lastPrice)}`,
+		`- momentumShort: ${formatPercent(snapshot.momentumShort)}`,
+		`- momentumLong: ${formatPercent(snapshot.momentumLong)}`,
+		`- volatility: ${formatPercent(snapshot.volatility)}`,
+		`- confidence: ${formatNumber(snapshot.confidence, 0)}`,
+		`- cadence: ${cadence ?? "n/a"}`,
+		`- cooldown: ${snapshot.cooldownActive ? "ON" : "OFF"}`,
+		`- openRiskFraction: ${formatPercent(snapshot.openRiskFraction, 2)}`,
+		`- supportLevel: ${formatPrice(snapshot.supportLevel)}`,
+		`- stopPrice: ${formatPrice(snapshot.stopPrice)}`,
+		`- resistanceLevel: ${formatPrice(snapshot.resistanceLevel)}`,
+		`- targetPrice: ${formatPrice(snapshot.targetPrice)}`,
+		`- riskRewardRatio: ${formatNumber(snapshot.riskRewardRatio, 2)}`,
+		`- historyWindow: ${snapshot.historySamples} samples | ${historyLabel}`,
+		"",
+		`Decision: ${describeHoldReasons(snapshot)}`,
+	];
+
+	return lines.join("\n");
+}
+
+function findComputedSnapshot(toolCalls: ToolCallLog[]): {
+	coin?: string;
+	snapshot: StrategySnapshot;
+} | null {
+	for (let i = toolCalls.length - 1; i >= 0; i--) {
+		const call = toolCalls[i];
+		if (call.name !== "compute_signal") continue;
+		const snapshot = call.output as StrategySnapshot | undefined;
+		if (!snapshot) {
+			continue;
+		}
+		const args = call.args as { coin?: string } | undefined;
+		return { coin: args?.coin, snapshot };
+	}
+	return null;
+}
+
 const getMarketInfoTool = tool({
 	name: "get_market_info",
 	description: "Fetch the latest market quote for a coin",
@@ -347,11 +498,11 @@ export async function runDecisionLoop(
 	activeCadence = cadence;
 	const startedAt = Date.now();
 	try {
-		const result = await runner.run(
-			tradingAgent,
-			[{ role: "user", content: prompt }],
-				{ maxTurns: DEFAULT_MAX_TURNS },
-		);
+	const result = await runner.run(
+		tradingAgent,
+		[{ role: "user", content: prompt }],
+			{ maxTurns: DEFAULT_MAX_TURNS },
+	);
 		const runLatencyMs = Date.now() - startedAt;
 
 		const finalOutput =
@@ -363,14 +514,27 @@ export async function runDecisionLoop(
 		activeToolLog = null;
 
 		const { decision } = extractDecision(toolCalls);
+		let resolvedOutput = finalOutput;
+		if (!decision) {
+			const snapshotResult = findComputedSnapshot(toolCalls);
+			if (snapshotResult) {
+				resolvedOutput = formatHoldSummary(snapshotResult.snapshot, {
+					coin: snapshotResult.coin,
+					cadence,
+				});
+			}
+		}
 
 		return {
 			decision,
-			finalOutput,
+			finalOutput: resolvedOutput,
 			toolCalls,
 			runLatencyMs,
 		};
 	} finally {
 		activeCadence = undefined;
 	}
+}
+export function getLatestSnapshot(coin: string): StrategySnapshot | undefined {
+	return lastSnapshots.get(coin);
 }

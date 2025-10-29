@@ -20,4 +20,12 @@ crons.interval(
 	internal.functions.cron.logCadenceSnapshot.snapshotCadenceDiagnostics,
 );
 
+crons.interval(
+	"mediumCadenceDryRun",
+	{
+		seconds: 900,
+	},
+	internal.functions.cron.logMediumDryRun.logMediumCadenceDryRun,
+);
+
 export default crons;

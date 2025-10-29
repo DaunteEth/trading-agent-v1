@@ -35,12 +35,20 @@ const filters = {
 	targetPositionSize: 0,
 	historySamples: 0,
 	historyDurationSec: 0,
+	lastPrice: 0,
 	supportLevel: null,
 	resistanceLevel: null,
 	stopPrice: null,
 	targetPrice: null,
 	riskRewardRatio: null,
 	openRiskFraction: 0,
+	riskRewardGate: false,
+	openRiskGate: false,
+	volatilityGate: false,
+	historyGate: false,
+	momentumGate: false,
+	momentumShortThreshold: 0,
+	momentumLongThreshold: 0,
 };
 
 async function loadExecutor() {
