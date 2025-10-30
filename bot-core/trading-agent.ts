@@ -1,29 +1,31 @@
 import { Agent, Runner, tool } from "@openai/agents";
 import { z } from "zod";
-import { executePaperTrade, getPortfolioState } from "./execution/executor";
+import {
+	ensurePortfolioHydrated,
+	executePaperTrade,
+	getPortfolioState,
+} from "./execution/executor";
 import { config } from "./lib/config";
+import { api } from "../convex/_generated/api";
+import { getConvexClient } from "./lib/convex-client";
 import type {
 	CadenceLabel,
 	StrategySnapshot,
 	TradeDecision,
 	TradeLogEntry,
 	TradeSide,
+	AgentRunResult,
 } from "./lib/types";
 import { marketState } from "./market-data";
 import { computeStrategySnapshot } from "./strategy/tools";
+import { adaptiveStrategy } from "./analysis/adaptive-strategy";
+import { detectTimestampDrift } from "./lib/timestamp-utils";
 
 interface ToolCallLog {
 	name: string;
 	args: unknown;
 	output: unknown;
 	latencyMs: number;
-}
-
-export interface AgentRunResult {
-	decision: TradeDecision | null;
-	finalOutput: string;
-	toolCalls: ToolCallLog[];
-	runLatencyMs: number;
 }
 
 let activeToolLog: ToolCallLog[] | null = null;
@@ -69,7 +71,7 @@ function formatPrice(value: number | null | undefined, digits = 5): string {
 
 function describeHoldReasons(snapshot: StrategySnapshot): string {
 	const reasons: string[] = [];
-	const minRiskReward = config.strategy.minRiskReward ?? 3;
+	const minRiskReward = config.strategy.minRiskReward;
 
 	if (snapshot.riskRewardGate) {
 		const rr = formatNumber(snapshot.riskRewardRatio, 2);
@@ -113,14 +115,16 @@ function describeHoldReasons(snapshot: StrategySnapshot): string {
 	}
 
 	if (snapshot.momentumGate) {
+		const shortOperator = snapshot.momentumShortThreshold >= 0 ? "≥" : "≤";
+		const longOperator = snapshot.momentumLongThreshold >= 0 ? "≥" : "≤";
 		reasons.push(
 			[
 				"Momentum thresholds not met",
-				`short=${formatPercent(snapshot.momentumShort, 3)} (needs ≥ ${formatPercent(
+				`short=${formatPercent(snapshot.momentumShort, 3)} (needs ${shortOperator} ${formatPercent(
 					snapshot.momentumShortThreshold,
 					3,
 				)})`,
-				`long=${formatPercent(snapshot.momentumLong, 3)} (needs ≥ ${formatPercent(
+				`long=${formatPercent(snapshot.momentumLong, 3)} (needs ${longOperator} ${formatPercent(
 					snapshot.momentumLongThreshold,
 					3,
 				)})`,
@@ -164,6 +168,7 @@ function formatHoldSummary(
 		`- momentumLong: ${formatPercent(snapshot.momentumLong)}`,
 		`- volatility: ${formatPercent(snapshot.volatility)}`,
 		`- confidence: ${formatNumber(snapshot.confidence, 0)}`,
+		`- rawConfidence: ${formatNumber(snapshot.rawConfidence * 100, 0)}%`,
 		`- cadence: ${cadence ?? "n/a"}`,
 		`- cooldown: ${snapshot.cooldownActive ? "ON" : "OFF"}`,
 		`- openRiskFraction: ${formatPercent(snapshot.openRiskFraction, 2)}`,
@@ -214,9 +219,31 @@ const getMarketInfoTool = tool({
 					last: null,
 					spreadBps: null,
 					updatedAt: 0,
+					stale: true,
+					quoteAgeMs: Infinity,
+					driftSeverity: "severe" as const,
 				};
 			}
-			return quote;
+			
+			// Check if quote is stale (older than 5 seconds)
+			const now = Date.now();
+			const quoteAge = now - quote.updatedAt;
+			const STALE_THRESHOLD_MS = 5000;
+			const isStale = quoteAge > STALE_THRESHOLD_MS;
+			
+			// Detect timestamp drift
+			const drift = detectTimestampDrift(quote.updatedAt, now, STALE_THRESHOLD_MS);
+			
+			if (drift.hasDrift && drift.warning) {
+				console.warn(`[MarketData] ${coin}: ${drift.warning}`);
+			}
+			
+			return {
+				...quote,
+				stale: isStale,
+				quoteAgeMs: quoteAge,
+				driftSeverity: drift.driftSeverity,
+			};
 		});
 	},
 });
@@ -228,15 +255,20 @@ const computeSignalTool = tool({
 		coin: z.string(),
 	}),
 	execute: async ({ coin }) => {
-		return recordToolCall("compute_signal", { coin }, async () => {
-			const prices = marketState.getPrices(coin);
-			const timestamps = marketState.getTimestamps(coin);
+	return recordToolCall("compute_signal", { coin }, async () => {
+		await ensurePortfolioHydrated();
+		const prices = marketState.getPrices(coin);
+		const timestamps = marketState.getTimestamps(coin);
 			const cooldownUntil = cooldowns.get(coin) ?? null;
 			const portfolio = getPortfolioState();
 			const positionSize = portfolio.positions[coin]?.size ?? 0;
 			const equity = portfolio.equity ?? 0;
 			const openRiskFraction =
 				equity > 0 ? (portfolio.openRisk ?? 0) / equity : null;
+			
+			// Fetch adaptive parameters if available
+			const adaptiveParams = await adaptiveStrategy.getAdaptiveParameters(coin);
+			
 			const snapshot = computeStrategySnapshot({
 				priceHistory: prices,
 				timestamps,
@@ -244,11 +276,66 @@ const computeSignalTool = tool({
 				positionSize,
 				minPositionStep: 0.01,
 				openRiskFraction,
+				adaptiveParams,
 			});
 			lastSnapshots.set(coin, snapshot);
 			return snapshot;
 		});
 	},
+});
+
+const getHistoricalPerformanceTool = tool({
+	name: "get_historical_performance",
+	description: "Get historical trading performance statistics for a coin or all coins. Useful for understanding recent win rates, PnL trends, and market conditions.",
+	parameters: z.object({
+		coin: z.string().nullish(),
+		lookbackHours: z.number().nullish(),
+		minTrades: z.number().nullish(),
+	}),
+	execute: async ({ coin, lookbackHours = 24, minTrades = 1 }) => {
+			return recordToolCall(
+				"get_historical_performance",
+				{ coin, lookbackHours, minTrades },
+			async () => {
+				const convex = getConvexClient();
+				const result = await convex.query(
+					api.market.getHistoricalPerformance.getHistoricalPerformance,
+					{
+						coin: coin ?? undefined,
+						lookbackHours: lookbackHours ?? undefined,
+						minTrades: minTrades ?? undefined,
+					},
+				);
+				return result;
+			},
+			);
+		},
+});
+
+const getMarketContextTool = tool({
+	name: "get_market_context",
+	description: "Get extended market context including price history, correlations between coins, market regime indicators, and volatility clusters. Useful for understanding broader market conditions and inter-asset relationships.",
+	parameters: z.object({
+		coins: z.array(z.string()).min(1),
+		historyWindowMs: z.number().nullish(),
+	}),
+		execute: async ({ coins, historyWindowMs }) => {
+			return recordToolCall(
+				"get_market_context",
+				{ coins, historyWindowMs },
+			async () => {
+				const convex = getConvexClient();
+				const result = await convex.action(
+					api.market.analyzeMarketContext.analyzeMarketContext,
+					{
+						coins,
+						historyWindowMs: historyWindowMs ?? undefined,
+					},
+				);
+				return result;
+			},
+			);
+		},
 });
 
 const executeTradeTool = tool({
@@ -261,24 +348,16 @@ const executeTradeTool = tool({
 		rationale: z.string().min(1),
 	}),
 	execute: async ({ coin, side, size, rationale }) => {
-		return recordToolCall(
-			"execute_trade",
-			{ coin, side, size, rationale },
-			async () => {
-				const portfolio = getPortfolioState();
+	return recordToolCall(
+		"execute_trade",
+		{ coin, side, size, rationale },
+		async () => {
+			await ensurePortfolioHydrated();
+			const portfolio = getPortfolioState();
 				const positionSize = portfolio.positions[coin]?.size ?? 0;
 				const equity = portfolio.equity ?? 0;
 				const openRiskFraction =
 					equity > 0 ? (portfolio.openRisk ?? 0) / equity : 1;
-				if (
-					side === "buy" &&
-					openRiskFraction >= config.risk.maxOpenRiskFraction - 1e-4
-				) {
-					return {
-						success: false,
-						message: "Open risk limit reached; skipping additional buys.",
-					};
-				}
 				const quote = marketState.getQuote(coin);
 				const price = side === "buy" ? quote?.ask : quote?.bid;
 				if (!price) {
@@ -295,9 +374,19 @@ const executeTradeTool = tool({
 						positionSize,
 						minPositionStep: 0.01,
 						openRiskFraction,
+						adaptiveParams: await adaptiveStrategy.getAdaptiveParameters(coin),
 					});
 				const expectedSignal = snapshot.signal;
 				const sideLabel = side === "buy" ? "BUY" : "SELL";
+				
+				// Check gates from snapshot - single source of truth
+				if (snapshot.openRiskGate && side === "buy") {
+					return {
+						success: false,
+						message: `Open risk gate active: ${(openRiskFraction * 100).toFixed(2)}% >= ${(config.risk.maxOpenRiskFraction * 100).toFixed(2)}%`,
+					};
+				}
+				
 				if (expectedSignal === "HOLD") {
 					return {
 						success: false,
@@ -308,17 +397,6 @@ const executeTradeTool = tool({
 					return {
 						success: false,
 						message: `Signal mismatch: latest filters indicate ${expectedSignal}, cannot execute ${sideLabel}.`,
-					};
-				}
-				if (
-					side === "buy" &&
-					(snapshot.riskRewardRatio ?? 0) < config.strategy.minRiskReward
-				) {
-					return {
-						success: false,
-						message: `Risk/reward below threshold (${snapshot.riskRewardRatio?.toFixed(
-							2,
-						) ?? "n/a"} < ${config.strategy.minRiskReward}); skipping BUY.`,
 					};
 				}
 
@@ -361,17 +439,17 @@ const executeTradeTool = tool({
 						};
 					}
 
-					const started = Date.now();
-					const result = executePaperTrade({
-						coin,
-						side,
-						size: effectiveSize,
-						price,
-						rationale,
-						filters: snapshot,
-						latencyMs: Date.now() - started,
-						cadence: activeCadence,
-					});
+				const started = Date.now();
+				const result = await executePaperTrade({
+					coin,
+					side,
+					size: effectiveSize,
+					price,
+					rationale,
+					filters: snapshot,
+					latencyMs: Date.now() - started,
+					cadence: activeCadence,
+				});
 
 		if (result.success) {
 			cooldowns.set(coin, Date.now() + 2_000);
@@ -399,11 +477,13 @@ const tradingAgent = new Agent({
 
 ## Decision Loop
 1. **Snapshot** – Call get_market_info. If bid/ask are null or the quote timestamp is older than 5 seconds, return "Signal: HOLD (stale data)" and take no trade.
-2. **Filters** – Call compute_signal. It returns:
+2. **Historical Context** (Optional) – Call get_historical_performance to understand recent win rates, PnL trends, and market conditions. Use this to inform decision-making but do not override deterministic filters.
+3. **Market Context** (Optional) – Call get_market_context to understand correlations between coins, market regime, and volatility patterns. Use this for broader market awareness.
+4. **Filters** – Call compute_signal. It returns:
    - signal: BUY | SELL | HOLD (already factors in cooldowns, volatility floor, position size, and open-risk caps).
    - momentumShort / momentumLong, volatility, confidence, notes, targetPositionSize.
    - supportLevel, resistanceLevel, stopPrice, targetPrice, historySamples, historyDurationSec, riskRewardRatio, openRiskFraction.
-3. **Execution** – Follow the deterministic signal exactly:
+5. **Execution** – Follow the deterministic signal exactly:
    - BUY  → call execute_trade with side=buy, size=0.1. The tool automatically clamps for per-symbol unit caps and open-risk guardrails.
    - SELL → call execute_trade with side=sell, size=0.1. The tool may scale size to reach the recommended target exposure.
    - HOLD → do not trade; respond with the filter metrics.
@@ -411,7 +491,7 @@ const tradingAgent = new Agent({
 5. **Rationale** – Summarize momentumShort, momentumLong, volatility, confidence, cooldown state, openRiskFraction, supportLevel/stopPrice, resistanceLevel/targetPrice, and the computed riskRewardRatio so downstream systems can audit the decision.
 
 ## Risk & Edge Requirements
-- Respect \`riskRewardRatio >= 3\`. If the ratio is missing, below threshold, or derived stop/target values look invalid (stop not below price for BUY, target not above price), respond with HOLD and describe the issue.
+- Respect \`riskRewardRatio >= ${config.strategy.minRiskReward}\`. If the ratio is missing, below threshold, or derived stop/target values look invalid (stop not below price for BUY, target not above price), respond with HOLD and describe the issue.
 - Use \`supportLevel\` and \`resistanceLevel\` to ground entries at local structure. Reference the active price window via \`historyDurationSec\` to show the timeframe you are acting on.
 - A BUY is only valid when risk guardrails pass, volatility is within range, and open risk (\`openRiskFraction\`) leaves headroom. Do not request execution if any guardrail fails; instead, log HOLD with the failing constraint.
 - When SELLing, explain whether you are trimming toward \`targetPositionSize\` or fully flattening because long momentum deteriorated.
@@ -420,7 +500,7 @@ const tradingAgent = new Agent({
 - Do not invent or override rules; the compute_signal output is the single source of truth.
 - Do not pursue impulsive trades; focus on precision entries that align with the deterministic filters.
 `,
-	tools: [getMarketInfoTool, computeSignalTool, executeTradeTool],
+	tools: [getMarketInfoTool, computeSignalTool, getHistoricalPerformanceTool, getMarketContextTool, executeTradeTool],
 });
 
 const runner = new Runner();
@@ -431,9 +511,9 @@ type ExecuteTradeResult = {
 	logEntry?: TradeLogEntry;
 };
 
-function extractDecision(toolCalls: ToolCallLog[]): {
+async function extractDecision(toolCalls: ToolCallLog[]): Promise<{
 	decision: TradeDecision | null;
-} {
+}> {
 	const latestExecute = [...toolCalls]
 		.reverse()
 		.find((call) => call.name === "execute_trade");
@@ -456,10 +536,12 @@ function extractDecision(toolCalls: ToolCallLog[]): {
 		equity > 0 ? (portfolioState.openRisk ?? 0) / equity : null;
 
 	const filters: StrategySnapshot = logEntry.filters
-		? (() => {
+		? await (async () => {
 				try {
 					return JSON.parse(logEntry.filters ?? "{}") as StrategySnapshot;
 				} catch {
+					// Fallback to recompute snapshot
+					const adaptiveParams = await adaptiveStrategy.getAdaptiveParameters(logEntry.coin);
 					return computeStrategySnapshot({
 						priceHistory: marketState.getPrices(logEntry.coin),
 						timestamps: marketState.getTimestamps(logEntry.coin),
@@ -467,17 +549,22 @@ function extractDecision(toolCalls: ToolCallLog[]): {
 						positionSize,
 						minPositionStep: 0.01,
 						openRiskFraction,
+						adaptiveParams,
 					});
 				}
 		  })()
-		: computeStrategySnapshot({
-				priceHistory: marketState.getPrices(logEntry.coin),
-				timestamps: marketState.getTimestamps(logEntry.coin),
-				cooldownUntil: cooldowns.get(logEntry.coin) ?? null,
-				positionSize,
-				minPositionStep: 0.01,
-				openRiskFraction,
-		  });
+		: await (async () => {
+				const adaptiveParams = await adaptiveStrategy.getAdaptiveParameters(logEntry.coin);
+				return computeStrategySnapshot({
+					priceHistory: marketState.getPrices(logEntry.coin),
+					timestamps: marketState.getTimestamps(logEntry.coin),
+					cooldownUntil: cooldowns.get(logEntry.coin) ?? null,
+					positionSize,
+					minPositionStep: 0.01,
+					openRiskFraction,
+					adaptiveParams,
+				});
+		  })();
 
 	return {
 		decision: {
@@ -513,7 +600,7 @@ export async function runDecisionLoop(
 		const toolCalls = activeToolLog ?? [];
 		activeToolLog = null;
 
-		const { decision } = extractDecision(toolCalls);
+		const { decision } = await extractDecision(toolCalls);
 		let resolvedOutput = finalOutput;
 		if (!decision) {
 			const snapshotResult = findComputedSnapshot(toolCalls);
@@ -529,6 +616,7 @@ export async function runDecisionLoop(
 			decision,
 			finalOutput: resolvedOutput,
 			toolCalls,
+			turnCount: (result as any).turnCount ?? undefined,
 			runLatencyMs,
 		};
 	} finally {

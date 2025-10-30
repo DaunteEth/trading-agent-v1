@@ -12,8 +12,15 @@ import {
 	type TickerState,
 } from "./lib/tickers";
 import { runDecisionLoop } from "./trading-agent";
+import { runParallelDecisionLoop, buildOrchestratorPrompt } from "./agents/parallel-workflow";
+import { config } from "./lib/config";
 import { HyperliquidExecutor } from "./execution/hyperliquid-client";
-import { getPortfolioState } from "./execution/executor";
+import {
+	ensurePortfolioHydrated,
+	getPortfolioState,
+} from "./execution/executor";
+import { adaptiveStrategy } from "./analysis/adaptive-strategy";
+import { getStopLossMonitor } from "./execution/stop-loss-monitor";
 
 type CadenceLabel = "high" | "medium";
 
@@ -49,6 +56,7 @@ export class LiveRunner {
 	private readonly cadenceLocks = new Set<CadenceLabel>();
 	private marketDataClient: MarketDataClient | null = null;
 	private executor: HyperliquidExecutor | null = null;
+	private stopLossMonitor = getStopLossMonitor();
 	private lastDecisionAt: Record<CadenceLabel, number> = {
 		high: 0,
 		medium: 0,
@@ -129,6 +137,11 @@ export class LiveRunner {
 			this.updateGlobalDiagnostics();
 		});
 
+		// Start stop loss monitor once market data is connected
+		if (!this.stopLossMonitor.isRunning()) {
+			this.stopLossMonitor.start();
+		}
+
 		// Wait for initial market data before starting decision loop
 		// This prevents decisions from firing before WebSocket data arrives
 		const warmupMs = 3000;
@@ -178,6 +191,9 @@ export class LiveRunner {
 			this.marketDataClient.disconnect();
 			this.marketDataClient = null;
 		}
+		if (this.stopLossMonitor.isRunning()) {
+			this.stopLossMonitor.stop();
+		}
 		console.log(
 			`Runner stopped. Total backpressure warnings: ${this.backpressureWarnings}`,
 		);
@@ -215,6 +231,7 @@ export class LiveRunner {
 	}
 
 	private async tick(cadence: CadenceLabel) {
+		await ensurePortfolioHydrated();
 		const interval = this.cadenceIntervals[cadence];
 		if (!interval || interval <= 0) return;
 
@@ -240,7 +257,11 @@ export class LiveRunner {
 				const prompt = this.buildPrompt(ticker, cadence);
 				const wireSymbol = ticker.resolvedSymbol;
 				try {
-					const run = await runDecisionLoop(prompt, cadence);
+					// Use parallel workflow for medium cadence, single agent for high cadence
+					const useParallel = cadence === "medium";
+					const run = useParallel
+						? await runParallelDecisionLoop(buildOrchestratorPrompt(ticker, cadence), cadence, true)
+						: await runDecisionLoop(prompt, cadence);
 					if (run.decision) {
 						this.cadenceStats[cadence].decisions += 1;
 						console.log(
@@ -254,12 +275,44 @@ export class LiveRunner {
 						this.cadenceStats[cadence].holds += 1;
 						if (this.logHoldDecisions || cadence === "medium") {
 							console.log(
-								`[${cadence}] Agent hold ${ticker.symbol} (${wireSymbol}):`,
-								run.finalOutput,
+								`[${cadence}] Agent hold ${ticker.symbol} (${wireSymbol}):\n${run.finalOutput}`,
 							);
 						}
 					}
 					await this.logAgentRun(ticker, run, cadence);
+					
+					// Periodically update adaptive parameters after trades
+					if (run.decision && cadence === "medium") {
+						try {
+							const performance = await getConvexClient().query(
+								api.market.getHistoricalPerformance.getHistoricalPerformance,
+								{
+									coin: ticker.resolvedSymbol,
+									lookbackHours: 24,
+									minTrades: 5,
+								},
+							);
+							
+							if (performance.totalTrades >= 5) {
+								const params = await adaptiveStrategy.getAdaptiveParameters(ticker.resolvedSymbol);
+								const regime = await adaptiveStrategy.detectRegime(ticker.resolvedSymbol);
+								
+								await adaptiveStrategy.storeAdaptiveParameters(
+									ticker.resolvedSymbol,
+									params,
+									{
+										winRate: performance.winRate,
+										avgPnl: performance.avgTradePnl,
+										trades: performance.totalTrades,
+										lookbackHours: performance.lookbackHours,
+									},
+									regime ?? undefined,
+								);
+							}
+						} catch (error) {
+							console.warn(`Failed to update adaptive parameters for ${ticker.symbol}:`, error);
+						}
+					}
 				} catch (error) {
 					console.error(
 						`[${cadence}] Decision loop error for ${ticker.symbol} (${wireSymbol})`,
@@ -394,7 +447,8 @@ export class LiveRunner {
 		const backpressureMetrics = this.marketDataClient?.getBackpressureMetrics() as BackpressureMetrics | undefined;
 
 		try {
-			await client.mutation(api.functions.agents.logAgentRun.logAgentRun, {
+			await Promise.all([
+				client.mutation(api.agents.logAgentRun.logAgentRun, {
 				timestamp: Date.now(),
 				runId: randomUUID(),
 				coin,
@@ -405,8 +459,11 @@ export class LiveRunner {
 				}),
 				rationale: run.finalOutput,
 				toolCalls,
-			});
-			await client.mutation(api.functions.cadence.logSummary.logCadenceSummary, {
+				}).catch((error) => {
+					console.error(`Failed to log agent run for ${coin}:`, error);
+					// Don't throw - continue with cadence summary
+				}),
+				client.mutation(api.cadence.logSummary.logCadenceSummary, {
 				timestamp: Date.now(),
 				coin,
 				cadence,
@@ -418,9 +475,14 @@ export class LiveRunner {
 					queueLength: backpressureMetrics?.queueLength,
 					dropsLastSecond: backpressureMetrics?.dropsLastSecond,
 				},
-			});
+				}).catch((error) => {
+					console.error(`Failed to log cadence summary for ${coin}:`, error);
+					// Don't throw - logging failures shouldn't crash the bot
+				}),
+			]);
 		} catch (error) {
 			console.error(`Failed to log agent run for ${coin}:`, error);
+			// Don't rethrow - Convex errors shouldn't crash the bot
 		}
 	}
 

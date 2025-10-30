@@ -19,7 +19,7 @@ async function main() {
 
 	const client = new ConvexHttpClient(url);
 	const runs = await client.query(
-		api.functions.agents.getAgentRuns.getAgentRuns,
+		api.agents.getAgentRuns.getAgentRuns,
 		{ limit },
 	);
 

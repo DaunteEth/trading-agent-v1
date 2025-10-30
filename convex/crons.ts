@@ -9,15 +9,16 @@ crons.daily(
 		hourUTC: 0,
 		minuteUTC: 0,
 	},
-	internal.functions.cron.runDailyAnalysis.runDailyAnalysis,
+	internal.cron.runDailyAnalysis.runDailyAnalysis,
 );
 
+// Reduce cadence snapshot to every 15 min (was 5 min)
 crons.interval(
 	"cadenceSnapshot",
 	{
-		seconds: 300,
+		seconds: 900, // 15 minutes
 	},
-	internal.functions.cron.logCadenceSnapshot.snapshotCadenceDiagnostics,
+	internal.cron.logCadenceSnapshot.logCadenceSnapshot,
 );
 
 crons.interval(
@@ -25,7 +26,16 @@ crons.interval(
 	{
 		seconds: 900,
 	},
-	internal.functions.cron.logMediumDryRun.logMediumCadenceDryRun,
+	internal.cron.logMediumDryRun.logMediumCadenceDryRun,
+);
+
+// Add strategy analysis every 6 hours
+crons.interval(
+	"strategyAnalysis",
+	{
+		seconds: 21600, // 6 hours
+	},
+	internal.cron.runStrategyAnalysis.runStrategyAnalysis,
 );
 
 export default crons;

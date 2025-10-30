@@ -89,7 +89,7 @@ async function main() {
 
   do {
     const result = await client.mutation(
-      api.functions.maintenance.resetPaperState.resetPaperState,
+      api.maintenance.resetPaperState.resetPaperState,
       {
         balance,
         tables: pendingTables,
@@ -122,6 +122,9 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
+	console.error("reset-paper-state failed:", error);
+	if (error && typeof error === "object" && "data" in error) {
+		console.error("Convex error data:", (error as { data?: unknown }).data);
+	}
+	process.exitCode = 1;
 });

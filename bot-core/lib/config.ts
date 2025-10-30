@@ -109,7 +109,7 @@ export const config = {
 			process.env.STRATEGY_VOLATILITY_FLOOR,
 			0.0003,
 		),
-		minSamples: parseNumber(process.env.STRATEGY_MIN_SAMPLES, 120),
+		minSamples: parseNumber(process.env.STRATEGY_MIN_SAMPLES, 60),
 		sellFullExitMomentumLong: parseNumber(
 			process.env.STRATEGY_SELL_FULL_EXIT_MOMENTUM_LONG,
 			0.001,
@@ -133,14 +133,23 @@ export const config = {
 				Number(process.env.STRATEGY_RESISTANCE_PERCENTILE ?? "0.85"),
 			),
 		),
-		minRiskReward: parseNumber(process.env.STRATEGY_MIN_RISK_REWARD, 3),
+		minRiskReward: parseNumber(process.env.STRATEGY_MIN_RISK_REWARD, 1.5),
 		minRiskDistancePct: parseNumber(
 			process.env.STRATEGY_MIN_RISK_DISTANCE_PCT,
 			0.0005,
+		),
+		minTradeNotional: parseNumber(
+			process.env.STRATEGY_MIN_TRADE_NOTIONAL,
+			50,
+		),
+		targetTradeNotional: parseNumber(
+			process.env.STRATEGY_TARGET_TRADE_NOTIONAL,
+			200,
 		),
 	},
 	latencyAlertThresholdMs: parseNumber(
 		process.env.LATENCY_ALERT_THRESHOLD_MS,
 		1500,
 	),
+	enableParallelWorkflow: process.env.ENABLE_PARALLEL_WORKFLOW !== "false",
 };

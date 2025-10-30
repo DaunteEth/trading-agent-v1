@@ -4,6 +4,8 @@ import {
 } from "./client";
 import { config } from "../lib/config";
 import { marketState } from "./state";
+import { updateMarkPricesFromQuotes } from "../execution/executor";
+import { normalizeHyperliquidTimestamp } from "../lib/timestamp-utils";
 
 interface MarketDataServiceOptions extends MarketDataClientOptions {
 	url?: string;
@@ -26,6 +28,8 @@ export function createMarketDataService(
 	const client = new MarketDataClient(url, clientOptions);
 	client.on("quote", (quote) => {
 		marketState.updateQuote(quote);
+		// Update mark prices for positions when quotes arrive
+		updateMarkPricesFromQuotes();
 	});
 	client.on("trades", (payload) => {
 		const trades = Array.isArray(payload)
@@ -45,10 +49,14 @@ export function createMarketDataService(
 			const price = Number(px);
 			const size = Number(sz);
 			if (Number.isNaN(price) || price <= 0) continue;
+			
+			// Normalize timestamp to milliseconds
+			const normalizedTime = normalizeHyperliquidTimestamp(time);
+			
 			marketState.pushTrade(coin, {
 				price,
 				size: Number.isNaN(size) ? 0 : size,
-				ts: time,
+				ts: normalizedTime,
 			});
 		}
 	});

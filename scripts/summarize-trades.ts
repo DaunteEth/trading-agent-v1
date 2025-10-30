@@ -11,9 +11,10 @@ async function main() {
 
   const client = new ConvexHttpClient(url);
   const limit = Number(process.env.SUMMARY_LIMIT ?? "200");
-  const trades = await client.query(api.functions.trades.getRecentTrades.getRecentTrades, {
+  const tradesResult = await client.query(api.trades.getRecentTrades.getRecentTrades, {
     limit,
   });
+  const trades = tradesResult.trades;
 
   const summary: Record<
     string,
@@ -51,7 +52,7 @@ async function main() {
   if (latestBalance === 0 || latestEquity === 0) {
     try {
       const latestState = await client.query(
-        api.functions.botState.getLatest.getLatest,
+        api.botState.getLatest.getLatest,
         {},
       );
       if (latestState) {

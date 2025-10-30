@@ -1,5 +1,5 @@
 export type TradeSide = "buy" | "sell";
-export type CadenceLabel = "high" | "medium" | "analysis" | "manual" | "backtest";
+export type CadenceLabel = "high" | "medium" | "analysis" | "manual" | "backtest" | "monitor";
 
 export interface MarketQuote {
 	coin: string;
@@ -23,6 +23,7 @@ export interface StrategySnapshot {
 	momentumShort: number;
 	momentumLong: number;
 	momentumScore: number;
+	rawConfidence: number;
 	volatility: number;
 	priceChangePct: number;
 	confidence: number;
@@ -51,6 +52,8 @@ export interface PortfolioPosition {
 	size: number;
 	avgEntryPrice: number;
 	lots: PositionLot[];
+	stopPrice?: number;
+	targetPrice?: number;
 }
 
 export interface PortfolioState {
@@ -85,4 +88,20 @@ export interface TradeLogEntry {
 	balanceAfter?: number;
 	equityAfter?: number;
 	openRiskAfter?: number;
+	stopPrice?: number;
+	targetPrice?: number;
+	entryPrice?: number;
+}
+
+export interface AgentRunResult {
+	decision: TradeDecision | null;
+	finalOutput: string;
+	toolCalls: Array<{
+		name: string;
+		args: unknown;
+		output: unknown;
+		latencyMs: number;
+	}>;
+	turnCount?: number;
+	runLatencyMs?: number;
 }

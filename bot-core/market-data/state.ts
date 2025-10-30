@@ -1,5 +1,6 @@
 import { config } from "../lib/config";
 import type { MarketQuote } from "../lib/types";
+import { validateTimestampOrder } from "../lib/timestamp-utils";
 
 const MAX_HISTORY = Math.max(
 	config.strategy.supportResistanceLookbackSamples * 2,
@@ -23,6 +24,20 @@ class MarketState {
 
 	pushTrade(coin: string, trade: TradeEntry) {
 		const history = this.trades.get(coin) ?? [];
+		
+		// Validate timestamp ordering before adding
+		if (history.length > 0) {
+			const lastTs = history[history.length - 1]?.ts ?? 0;
+			const orderCheck = validateTimestampOrder([lastTs, trade.ts]);
+			if (!orderCheck.isValid) {
+				console.warn(
+					`[MarketState] Out-of-order timestamp detected for ${coin}: ` +
+						`${lastTs} -> ${trade.ts} (diff: ${trade.ts - lastTs}ms). ` +
+						`This may indicate async queue processing delays.`,
+				);
+			}
+		}
+		
 		history.push(trade);
 		if (history.length > MAX_HISTORY) {
 			history.splice(0, history.length - MAX_HISTORY);

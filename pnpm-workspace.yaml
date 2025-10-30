@@ -2,3 +2,4 @@ packages:
   - bot-core
   - convex
   - packages/*
+  - ui

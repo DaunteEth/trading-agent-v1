@@ -8,28 +8,39 @@
  * @module
  */
 
+import type * as agents_getAgentRuns from "../agents/getAgentRuns.js";
+import type * as agents_logAgentRun from "../agents/logAgentRun.js";
+import type * as analytics_getStopTargetMetrics from "../analytics/getStopTargetMetrics.js";
+import type * as analytics_getTradeMetrics from "../analytics/getTradeMetrics.js";
+import type * as botState_getLatest from "../botState/getLatest.js";
+import type * as botState_getStateHistory from "../botState/getStateHistory.js";
+import type * as botState_upsert from "../botState/upsert.js";
+import type * as cadence_getCadenceDashboard from "../cadence/getCadenceDashboard.js";
+import type * as cadence_getRecentSummaries from "../cadence/getRecentSummaries.js";
+import type * as cadence_logSummary from "../cadence/logSummary.js";
 import type * as convex__generated_api from "../convex/_generated/api.js";
 import type * as convex__generated_server from "../convex/_generated/server.js";
+import type * as cron_logCadenceSnapshot from "../cron/logCadenceSnapshot.js";
+import type * as cron_logMediumDryRun from "../cron/logMediumDryRun.js";
+import type * as cron_runDailyAnalysis from "../cron/runDailyAnalysis.js";
+import type * as cron_runStrategyAnalysis from "../cron/runStrategyAnalysis.js";
 import type * as crons from "../crons.js";
-import type * as functions__generated_api from "../functions/_generated/api.js";
-import type * as functions__generated_server from "../functions/_generated/server.js";
-import type * as functions_agents_getAgentRuns from "../functions/agents/getAgentRuns.js";
-import type * as functions_agents_logAgentRun from "../functions/agents/logAgentRun.js";
-import type * as functions_botState_getLatest from "../functions/botState/getLatest.js";
-import type * as functions_botState_upsert from "../functions/botState/upsert.js";
-import type * as functions_cadence_getCadenceDashboard from "../functions/cadence/getCadenceDashboard.js";
-import type * as functions_cadence_getRecentSummaries from "../functions/cadence/getRecentSummaries.js";
-import type * as functions_cadence_logSummary from "../functions/cadence/logSummary.js";
-import type * as functions_cron_logCadenceSnapshot from "../functions/cron/logCadenceSnapshot.js";
-import type * as functions_cron_logMediumDryRun from "../functions/cron/logMediumDryRun.js";
-import type * as functions_cron_runDailyAnalysis from "../functions/cron/runDailyAnalysis.js";
-import type * as functions_maintenance_resetPaperState from "../functions/maintenance/resetPaperState.js";
-import type * as functions_metrics_computeMetrics from "../functions/metrics/computeMetrics.js";
-import type * as functions_tickers_listTickers from "../functions/tickers/listTickers.js";
-import type * as functions_tickers_updateTickerState from "../functions/tickers/updateTickerState.js";
-import type * as functions_tickers_upsertTicker from "../functions/tickers/upsertTicker.js";
-import type * as functions_trades_getRecentTrades from "../functions/trades/getRecentTrades.js";
-import type * as functions_trades_logTrade from "../functions/trades/logTrade.js";
+import type * as dashboard_getAccountValueHistory from "../dashboard/getAccountValueHistory.js";
+import type * as dashboard_getBotConfig from "../dashboard/getBotConfig.js";
+import type * as dashboard_getPerformanceMetrics from "../dashboard/getPerformanceMetrics.js";
+import type * as dashboard_getTradeList from "../dashboard/getTradeList.js";
+import type * as maintenance_resetPaperState from "../maintenance/resetPaperState.js";
+import type * as market_analyzeMarketContext from "../market/analyzeMarketContext.js";
+import type * as market_getHistoricalPerformance from "../market/getHistoricalPerformance.js";
+import type * as market_getLivePrices from "../market/getLivePrices.js";
+import type * as metrics_computeMetrics from "../metrics/computeMetrics.js";
+import type * as strategyParams_getLatestParams from "../strategyParams/getLatestParams.js";
+import type * as strategyParams_upsertParams from "../strategyParams/upsertParams.js";
+import type * as tickers_listTickers from "../tickers/listTickers.js";
+import type * as tickers_updateTickerState from "../tickers/updateTickerState.js";
+import type * as tickers_upsertTicker from "../tickers/upsertTicker.js";
+import type * as trades_getRecentTrades from "../trades/getRecentTrades.js";
+import type * as trades_logTrade from "../trades/logTrade.js";
 
 import type {
   ApiFromModules,
@@ -46,28 +57,39 @@ import type {
  * ```
  */
 declare const fullApi: ApiFromModules<{
+  "agents/getAgentRuns": typeof agents_getAgentRuns;
+  "agents/logAgentRun": typeof agents_logAgentRun;
+  "analytics/getStopTargetMetrics": typeof analytics_getStopTargetMetrics;
+  "analytics/getTradeMetrics": typeof analytics_getTradeMetrics;
+  "botState/getLatest": typeof botState_getLatest;
+  "botState/getStateHistory": typeof botState_getStateHistory;
+  "botState/upsert": typeof botState_upsert;
+  "cadence/getCadenceDashboard": typeof cadence_getCadenceDashboard;
+  "cadence/getRecentSummaries": typeof cadence_getRecentSummaries;
+  "cadence/logSummary": typeof cadence_logSummary;
   "convex/_generated/api": typeof convex__generated_api;
   "convex/_generated/server": typeof convex__generated_server;
+  "cron/logCadenceSnapshot": typeof cron_logCadenceSnapshot;
+  "cron/logMediumDryRun": typeof cron_logMediumDryRun;
+  "cron/runDailyAnalysis": typeof cron_runDailyAnalysis;
+  "cron/runStrategyAnalysis": typeof cron_runStrategyAnalysis;
   crons: typeof crons;
-  "functions/_generated/api": typeof functions__generated_api;
-  "functions/_generated/server": typeof functions__generated_server;
-  "functions/agents/getAgentRuns": typeof functions_agents_getAgentRuns;
-  "functions/agents/logAgentRun": typeof functions_agents_logAgentRun;
-  "functions/botState/getLatest": typeof functions_botState_getLatest;
-  "functions/botState/upsert": typeof functions_botState_upsert;
-  "functions/cadence/getCadenceDashboard": typeof functions_cadence_getCadenceDashboard;
-  "functions/cadence/getRecentSummaries": typeof functions_cadence_getRecentSummaries;
-  "functions/cadence/logSummary": typeof functions_cadence_logSummary;
-  "functions/cron/logCadenceSnapshot": typeof functions_cron_logCadenceSnapshot;
-  "functions/cron/logMediumDryRun": typeof functions_cron_logMediumDryRun;
-  "functions/cron/runDailyAnalysis": typeof functions_cron_runDailyAnalysis;
-  "functions/maintenance/resetPaperState": typeof functions_maintenance_resetPaperState;
-  "functions/metrics/computeMetrics": typeof functions_metrics_computeMetrics;
-  "functions/tickers/listTickers": typeof functions_tickers_listTickers;
-  "functions/tickers/updateTickerState": typeof functions_tickers_updateTickerState;
-  "functions/tickers/upsertTicker": typeof functions_tickers_upsertTicker;
-  "functions/trades/getRecentTrades": typeof functions_trades_getRecentTrades;
-  "functions/trades/logTrade": typeof functions_trades_logTrade;
+  "dashboard/getAccountValueHistory": typeof dashboard_getAccountValueHistory;
+  "dashboard/getBotConfig": typeof dashboard_getBotConfig;
+  "dashboard/getPerformanceMetrics": typeof dashboard_getPerformanceMetrics;
+  "dashboard/getTradeList": typeof dashboard_getTradeList;
+  "maintenance/resetPaperState": typeof maintenance_resetPaperState;
+  "market/analyzeMarketContext": typeof market_analyzeMarketContext;
+  "market/getHistoricalPerformance": typeof market_getHistoricalPerformance;
+  "market/getLivePrices": typeof market_getLivePrices;
+  "metrics/computeMetrics": typeof metrics_computeMetrics;
+  "strategyParams/getLatestParams": typeof strategyParams_getLatestParams;
+  "strategyParams/upsertParams": typeof strategyParams_upsertParams;
+  "tickers/listTickers": typeof tickers_listTickers;
+  "tickers/updateTickerState": typeof tickers_updateTickerState;
+  "tickers/upsertTicker": typeof tickers_upsertTicker;
+  "trades/getRecentTrades": typeof trades_getRecentTrades;
+  "trades/logTrade": typeof trades_logTrade;
 }>;
 declare const fullApiWithMounts: typeof fullApi;
 

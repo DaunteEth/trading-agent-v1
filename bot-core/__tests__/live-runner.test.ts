@@ -112,6 +112,19 @@ vi.mock("../trading-agent", () => ({
 	runDecisionLoop,
 }));
 
+const runParallelDecisionLoop = vi.fn(async (prompt: string, cadence?: string) => {
+	return {
+		decision: null,
+		finalOutput: "[medium] hold from parallel workflow",
+		toolCalls: [],
+	};
+});
+
+vi.mock("../agents/parallel-workflow", () => ({
+	runParallelDecisionLoop,
+	buildOrchestratorPrompt: vi.fn((ticker: any, cadence: string) => `[${cadence}] orchestrator prompt for ${ticker.symbol}`),
+}));
+
 vi.mock("../lib/convex-client", () => ({
 	getConvexClient: () => ({
 		mutation: vi.fn().mockResolvedValue(undefined),
@@ -121,6 +134,19 @@ vi.mock("../lib/convex-client", () => ({
 vi.mock("../execution/hyperliquid-client", () => ({
 	HyperliquidExecutor: vi.fn().mockImplementation(() => ({
 		placeOrder: vi.fn().mockResolvedValue({ status: "ok" }),
+	})),
+}));
+
+vi.mock("../execution/executor", () => ({
+	ensurePortfolioHydrated: vi.fn().mockResolvedValue(undefined),
+	getPortfolioState: vi.fn(() => ({
+		balance: 1_000,
+		positions: {},
+		updatedAt: Date.now(),
+		realizedPnl: 0,
+		markPrices: {},
+		openRisk: 0,
+		equity: 1_000,
 	})),
 }));
 
@@ -141,6 +167,7 @@ describe("LiveRunner cadences", () => {
 		mockMarketClient.disconnect.mockClear();
 		mockMarketClient.configureDrain.mockClear();
 		runDecisionLoop.mockClear();
+		runParallelDecisionLoop.mockClear();
 		const mod = await import("../live-runner");
 		LiveRunner = mod.LiveRunner;
 	});
@@ -158,19 +185,27 @@ describe("LiveRunner cadences", () => {
 		});
 
 	runner.start();
-	await vi.advanceTimersByTimeAsync(3_000);
-	await vi.advanceTimersByTimeAsync(500);
+	
+	// Wait for warmup period (3000ms) + initial high cadence triggers
+	await vi.advanceTimersByTimeAsync(3_500);
+	expect(runDecisionLoop).toHaveBeenCalled();
 	expect(runDecisionLoop).toHaveBeenCalledWith(
 		expect.stringContaining("[high]"),
 		"high",
 	);
 
-		runDecisionLoop.mockClear();
-		await vi.advanceTimersByTimeAsync(2_000);
-		expect(runDecisionLoop).toHaveBeenCalledWith(
-			expect.stringContaining("[medium]"),
-			"medium",
-		);
+	// Clear and advance past the medium cadence interval (2000ms)
+	runDecisionLoop.mockClear();
+	runParallelDecisionLoop.mockClear();
+	await vi.advanceTimersByTimeAsync(2_500);
+	
+	// Medium cadence uses runParallelDecisionLoop
+	expect(runParallelDecisionLoop).toHaveBeenCalled();
+	expect(runParallelDecisionLoop).toHaveBeenCalledWith(
+		expect.stringContaining("[medium]"),
+		"medium",
+		true,
+	);
 
 		const globalState = (globalThis as Record<string, unknown>).__HYPERLIQUID_RUNNER__ as
 			| undefined

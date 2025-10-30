@@ -22,7 +22,7 @@ async function logDryRun() {
 	const snapshot = computeMockSnapshot();
 	const convex = getConvexClient();
 
-	await convex.mutation(api.functions.agents.logAgentRun.logAgentRun, {
+	await convex.mutation(api.agents.logAgentRun.logAgentRun, {
 		timestamp: Date.now(),
 		runId: uuid(),
 		coin: MOCK_DATA.coin,

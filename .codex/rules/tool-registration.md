@@ -8,6 +8,16 @@ Tools expose deterministic capabilities to the agent. These rules keep them safe
 - Return structured data when possible (objects or arrays). Include units (`price`, `usd`, `bps`) explicitly.
 - Implement the logic in dedicated modules under `bot-core/` (e.g. `bot-core/tools/compute-signal.ts`) to enable testing.
 
+### Schema Validation Checklist
+Before deploying a new tool, verify:
+- [ ] All parameters use explicit types (`z.string()`, `z.number()`, etc.)
+- [ ] Optional parameters use `z.nullish()`, not `z.optional()`
+- [ ] Complex objects (>5 fields) are passed as JSON strings: `z.string().describe("JSON of TypeName")`
+- [ ] No `z.any()` or `z.record()` for complex nested objects
+- [ ] All parameters will generate JSON schema with explicit `type` key
+- [ ] Convex calls convert `null` to `undefined`: `param ?? undefined`
+- [ ] Tool description mentions if parameters should be JSON strings
+
 ## 2. Safety & Risk
 - Mark any tool that mutates state outside Convex (future live trading) with `needsApproval: true`.
 - `execute_trade` must:

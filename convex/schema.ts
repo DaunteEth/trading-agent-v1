@@ -18,6 +18,9 @@ export default defineSchema({
 		balanceAfter: v.optional(v.number()),
 		equityAfter: v.optional(v.number()),
 		openRiskAfter: v.optional(v.number()),
+		stopPrice: v.optional(v.number()),
+		targetPrice: v.optional(v.number()),
+		entryPrice: v.optional(v.number()),
 	})
 		.index("by_coin_ts", ["coin", "ts"])
 		.index("by_ts", ["ts"]),
@@ -52,6 +55,8 @@ export default defineSchema({
 						openedAt: v.number(),
 					}),
 				),
+				stopPrice: v.optional(v.number()),
+				targetPrice: v.optional(v.number()),
 			}),
 		),
 		realizedPnl: v.number(),
@@ -112,4 +117,30 @@ export default defineSchema({
 		createdAt: v.number(),
 		updatedAt: v.number(),
 	}).index("by_symbol", ["symbol"]),
+	strategyParams: defineTable({
+		coin: v.string(),
+		timestamp: v.number(),
+		params: v.object({
+			momentumBuyThreshold: v.optional(v.number()),
+			momentumSellThreshold: v.optional(v.number()),
+			volatilityFloor: v.optional(v.number()),
+			minRiskReward: v.optional(v.number()),
+			supportPercentile: v.optional(v.number()),
+			resistancePercentile: v.optional(v.number()),
+		}),
+		performance: v.object({
+			winRate: v.number(),
+			avgPnl: v.number(),
+			trades: v.number(),
+			lookbackHours: v.number(),
+		}),
+		regime: v.optional(
+			v.union(
+				v.literal("trending"),
+				v.literal("ranging"),
+				v.literal("high_volatility"),
+				v.literal("low_volatility"),
+			),
+		),
+	}).index("by_coin_ts", ["coin", "timestamp"]),
 });

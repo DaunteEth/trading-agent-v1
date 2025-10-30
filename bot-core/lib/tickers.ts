@@ -188,10 +188,15 @@ export class TickerRegistry extends EventEmitter<TickerRegistryEvents> {
 		const previousActive = ticker.active;
 		ticker.active = active;
 		ticker.updatedAt = Date.now();
-		await this.client.mutation(api.functions.tickers.updateTickerState.updateTickerState, {
+		try {
+		await this.client.mutation(api.tickers.updateTickerState.updateTickerState, {
 			symbol: ticker.symbol,
 			patch: { active },
 		});
+		} catch (error) {
+			console.warn(`Failed to update ticker ${symbol} state, continuing locally:`, error);
+			// Continue with local state even if Convex update fails
+		}
 		this.emit("change", { ticker: cloneTicker(ticker), previousActive });
 	}
 
@@ -213,13 +218,18 @@ export class TickerRegistry extends EventEmitter<TickerRegistryEvents> {
 				}
 			}
 			for (const patch of fallbackPatches) {
-				await this.client.mutation(api.functions.tickers.updateTickerState.updateTickerState, {
+				try {
+				await this.client.mutation(api.tickers.updateTickerState.updateTickerState, {
 					symbol: patch.symbol,
 					patch: {
 						listed: patch.listed,
 						resolvedSymbol: patch.resolvedSymbol,
 					},
 				});
+				} catch (error) {
+					console.warn(`Failed to update ticker ${patch.symbol} listing state:`, error);
+					// Continue with local state even if Convex update fails
+				}
 			}
 			if (fallbackPatches.length > 0) {
 				this.emit("refresh", { tickers: this.getTickers() });
@@ -253,13 +263,18 @@ export class TickerRegistry extends EventEmitter<TickerRegistryEvents> {
 		}
 
 		for (const patch of patches) {
-			await this.client.mutation(api.functions.tickers.updateTickerState.updateTickerState, {
+			try {
+			await this.client.mutation(api.tickers.updateTickerState.updateTickerState, {
 				symbol: patch.symbol,
 				patch: {
 					listed: patch.listed,
 					resolvedSymbol: patch.resolvedSymbol,
 				},
 			});
+			} catch (error) {
+				console.warn(`Failed to update ticker ${patch.symbol} listing state:`, error);
+				// Continue with local state even if Convex update fails
+			}
 		}
 
 		if (patches.length > 0) {
@@ -275,15 +290,21 @@ export class TickerRegistry extends EventEmitter<TickerRegistryEvents> {
 
 	private async seedDefaults(overrideActive: boolean) {
 		for (const ticker of DEFAULT_TICKERS) {
-			await this.client.mutation(api.functions.tickers.upsertTicker.upsertTicker, {
+			try {
+			await this.client.mutation(api.tickers.upsertTicker.upsertTicker, {
 				ticker,
 				overrideActive,
 			});
+			} catch (error) {
+				console.warn(`Failed to seed ticker ${ticker.symbol}, continuing:`, error);
+				// Don't crash on individual ticker failures - continue with others
+			}
 		}
 	}
 
 	private async loadTickers() {
-		const rows = await this.client.query(api.functions.tickers.listTickers.listTickers, {});
+		try {
+		const rows = await this.client.query(api.tickers.listTickers.listTickers, {});
 		for (const row of rows) {
 			this.tickers.set(row.symbol, {
 				symbol: row.symbol,
@@ -302,6 +323,20 @@ export class TickerRegistry extends EventEmitter<TickerRegistryEvents> {
 				createdAt: row.createdAt,
 				updatedAt: row.updatedAt,
 			});
+			}
+		} catch (error) {
+			console.warn("Failed to load tickers from Convex, using defaults:", error);
+			// Fallback to default tickers if Convex query fails
+			for (const ticker of DEFAULT_TICKERS) {
+				this.tickers.set(ticker.symbol, {
+					...ticker,
+					active: ticker.defaultActive,
+					listed: true, // Assume listed if we can't verify
+					resolvedSymbol: ticker.hyperliquidSymbol,
+					createdAt: Date.now(),
+					updatedAt: Date.now(),
+				});
+			}
 		}
 	}
 }

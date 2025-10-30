@@ -10,7 +10,8 @@ async function main() {
     throw new Error('CONVEX_URL is not defined');
   }
   const client = new ConvexHttpClient(url);
-  const trades = await client.query(api.functions.trades.getRecentTrades.getRecentTrades, { limit: 20 });
+  const tradesResult = await client.query(api.trades.getRecentTrades.getRecentTrades, { limit: 20 });
+  const trades = tradesResult.trades;
   console.log(JSON.stringify(trades, null, 2));
 }
 

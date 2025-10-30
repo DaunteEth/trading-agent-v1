@@ -61,6 +61,16 @@ async function main() {
 			: "none";
 	console.info(`[hyperliquid] subscribing to: ${subscriptionSummary}`);
 
+	// Initialize portfolio state before starting runner to prevent startup errors
+	try {
+		const { ensurePortfolioHydrated } = await import("./execution/executor");
+		await ensurePortfolioHydrated(true); // Force initialization
+		console.log("Portfolio state initialized successfully");
+	} catch (error) {
+		console.warn("Failed to initialize portfolio state, continuing with defaults:", error);
+		// Don't block startup - executor will use default values
+	}
+
 	const runner = new LiveRunner({
 		registry,
 		cadences: {

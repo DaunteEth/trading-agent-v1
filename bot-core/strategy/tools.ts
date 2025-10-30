@@ -1,5 +1,7 @@
 import { config } from "../lib/config";
 import type { StrategySnapshot } from "../lib/types";
+import { validateTimestampOrder } from "../lib/timestamp-utils";
+import type { AdaptiveParameters } from "../analysis/adaptive-strategy";
 
 export interface SignalInput {
 	priceHistory: number[];
@@ -8,6 +10,7 @@ export interface SignalInput {
 	positionSize?: number;
 	minPositionStep?: number;
 	openRiskFraction?: number | null;
+	adaptiveParams?: AdaptiveParameters;
 }
 
 const SHORT_WINDOW_MS = 20_000; // 20 seconds
@@ -15,17 +18,17 @@ const LONG_WINDOW_MS = 90_000; // 90 seconds
 const MIN_HISTORY = config.strategy.minSamples ?? 120;
 const VOLATILITY_MAX = 0.001; // 0.10 %
 const VOLATILITY_MIN = config.strategy.volatilityFloor; // e.g. 0.03 %
-const MOMENTUM_BUY_THRESHOLD = 0.00018; // 0.018 %
-const MOMENTUM_SELL_THRESHOLD = -MOMENTUM_BUY_THRESHOLD;
-const MOMENTUM_LONG_CONFIRMATION = MOMENTUM_BUY_THRESHOLD / 2;
+const MOMENTUM_BUY_THRESHOLD_BASE = 0.00018; // 0.018 %
+const MOMENTUM_SELL_THRESHOLD_BASE = -MOMENTUM_BUY_THRESHOLD_BASE;
+const MOMENTUM_LONG_CONFIRMATION_BASE = MOMENTUM_BUY_THRESHOLD_BASE / 2;
 const EPSILON = 1e-8;
 const SUPPORT_RESISTANCE_LOOKBACK =
 	Math.max(config.strategy.supportResistanceLookbackSamples ?? 240, MIN_HISTORY);
-const SUPPORT_PERCENTILE = config.strategy.supportPercentile ?? 0.15;
-const RESISTANCE_PERCENTILE = config.strategy.resistancePercentile ?? 0.85;
-const MIN_RISK_REWARD = config.strategy.minRiskReward ?? 3;
+const SUPPORT_PERCENTILE_BASE = config.strategy.supportPercentile ?? 0.20;
+const RESISTANCE_PERCENTILE_BASE = config.strategy.resistancePercentile ?? 0.80;
+const MIN_RISK_REWARD_BASE = config.strategy.minRiskReward;
 const MIN_RISK_DISTANCE_PCT = Math.max(
-	config.strategy.minRiskDistancePct ?? 0.0005,
+	config.strategy.minRiskDistancePct ?? 0.0015,
 	0.0001,
 );
 
@@ -36,11 +39,34 @@ export function computeStrategySnapshot(input: SignalInput): StrategySnapshot {
 		cooldownUntil,
 		positionSize = 0,
 		minPositionStep = 0.05,
+		adaptiveParams,
 	} = input;
+
+	// Use adaptive parameters if provided, otherwise use config defaults
+	const VOLATILITY_MIN_ADAPTIVE = adaptiveParams?.volatilityFloor ?? config.strategy.volatilityFloor;
+	const MOMENTUM_BUY_THRESHOLD = adaptiveParams?.momentumBuyThreshold ?? MOMENTUM_BUY_THRESHOLD_BASE;
+	const MOMENTUM_SELL_THRESHOLD = adaptiveParams?.momentumSellThreshold ?? MOMENTUM_SELL_THRESHOLD_BASE;
+	const MOMENTUM_LONG_CONFIRMATION = adaptiveParams?.momentumBuyThreshold 
+		? adaptiveParams.momentumBuyThreshold / 2 
+		: MOMENTUM_LONG_CONFIRMATION_BASE;
+	const SUPPORT_PERCENTILE = adaptiveParams?.supportPercentile ?? SUPPORT_PERCENTILE_BASE;
+	const RESISTANCE_PERCENTILE = adaptiveParams?.resistancePercentile ?? RESISTANCE_PERCENTILE_BASE;
+	const MIN_RISK_REWARD = adaptiveParams?.minRiskReward ?? MIN_RISK_REWARD_BASE;
 
 	const latestIdx = priceHistory.length - 1;
 	const latestPrice = priceHistory.at(-1) ?? 0;
 	const latestTs = timestamps.at(-1) ?? 0;
+
+	// Validate timestamp ordering
+	if (timestamps.length > 1) {
+		const orderCheck = validateTimestampOrder(timestamps);
+		if (!orderCheck.isValid) {
+			console.warn(
+				`Timestamp ordering issue detected for coin (index ${orderCheck.firstOutOfOrderIndex}). ` +
+					`Timestamps may be out of order due to async queue processing.`,
+			);
+		}
+	}
 
 	const findIndexForWindow = (windowMs: number) => {
 		const target = latestTs - windowMs;
@@ -73,20 +99,31 @@ export function computeStrategySnapshot(input: SignalInput): StrategySnapshot {
 
 	let signal: StrategySnapshot["signal"] = "HOLD";
 	let confidence = 0;
+	let rawConfidence = 0;
 
 	const momentumScore = momentumShort;
 	const withinVolatilityRange =
-		volatility <= VOLATILITY_MAX && volatility >= VOLATILITY_MIN;
+		volatility <= VOLATILITY_MAX && volatility >= VOLATILITY_MIN_ADAPTIVE;
 	const sufficientHistory = priceHistory.length >= MIN_HISTORY;
-	const lotUnit = Math.max(config.strategy.minLotSize, minPositionStep);
+	
+	// Dynamic lot sizing based on USD notional value
+	const MIN_TRADE_NOTIONAL = config.strategy.minTradeNotional;
+	const TARGET_TRADE_NOTIONAL = config.strategy.targetTradeNotional;
+	const lastPrice = latestPrice ?? priceHistory.at(-1) ?? 0;
+	
+	const dynamicLotSize = lastPrice > 0 
+		? Math.max(MIN_TRADE_NOTIONAL / lastPrice, config.strategy.minLotSize)
+		: config.strategy.minLotSize;
+	
+	const lotUnit = Math.max(dynamicLotSize, minPositionStep);
 	const positionWeight = Math.min(1, positionSize / Math.max(lotUnit, EPSILON));
 	const sampleRatio = Math.min(
 		1,
 		priceHistory.length / Math.max(MIN_HISTORY, 1),
 	);
-	const volatilityRange = Math.max(VOLATILITY_MAX - VOLATILITY_MIN, EPSILON);
+	const volatilityRange = Math.max(VOLATILITY_MAX - VOLATILITY_MIN_ADAPTIVE, EPSILON);
 	const rawVolatilityStrength =
-		(volatility - VOLATILITY_MIN) / volatilityRange;
+		(volatility - VOLATILITY_MIN_ADAPTIVE) / volatilityRange;
 	const volatilityStrength = Math.min(
 		1,
 		Math.max(rawVolatilityStrength, 0),
@@ -101,13 +138,13 @@ export function computeStrategySnapshot(input: SignalInput): StrategySnapshot {
 			: [];
 	const supportLevel =
 		recentPrices.length > 0
-			? quantile(recentPrices, SUPPORT_PERCENTILE)
+			? quantile(recentPrices, Math.max(SUPPORT_PERCENTILE, 0.20))
 			: null;
 	const resistanceLevel =
 		recentPrices.length > 0
-			? quantile(recentPrices, RESISTANCE_PERCENTILE)
+			? quantile(recentPrices, Math.min(RESISTANCE_PERCENTILE, 0.80))
 			: null;
-	const minRiskDistance = latestPrice * MIN_RISK_DISTANCE_PCT;
+	const minRiskDistance = latestPrice * Math.max(MIN_RISK_DISTANCE_PCT, 0.0015);
 	const stopPrice = deriveStopPrice(
 		latestPrice,
 		supportLevel,
@@ -167,7 +204,8 @@ export function computeStrategySnapshot(input: SignalInput): StrategySnapshot {
 				momentumStrength *
 				Math.max(volatilityStrength, 0.05) *
 				Math.max(sampleRatio, 0.1);
-			confidence = Math.round(100 * Math.min(1, Math.sqrt(blended)));
+			rawConfidence = Math.min(1, Math.sqrt(blended));
+			confidence = Math.round(100 * rawConfidence);
 		} else if (
 			hasPosition &&
 			momentumShort <= MOMENTUM_SELL_THRESHOLD &&
@@ -189,17 +227,16 @@ export function computeStrategySnapshot(input: SignalInput): StrategySnapshot {
 				Math.max(volatilityStrength, 0.05) *
 				Math.max(sampleRatio, 0.1) *
 				inventoryStrength;
-			confidence = Math.round(100 * Math.min(1, Math.sqrt(blended)));
+			rawConfidence = Math.min(1, Math.sqrt(blended));
+			confidence = Math.round(100 * rawConfidence);
 		}
 	}
 	if (signal === "BUY" && !riskRewardSatisfied) {
 		signal = "HOLD";
-		confidence = 0;
 		riskRewardGate = true;
 	}
 	if (signal === "BUY" && riskLimitReached) {
 		signal = "HOLD";
-		confidence = 0;
 		openRiskGate = true;
 	}
 	if (signal === "HOLD" && !cooldownActive) {
@@ -240,6 +277,13 @@ export function computeStrategySnapshot(input: SignalInput): StrategySnapshot {
 				: flattened;
 	}
 
+	const momentumShortThreshold = hasPosition
+		? MOMENTUM_SELL_THRESHOLD
+		: MOMENTUM_BUY_THRESHOLD;
+	const momentumLongThreshold = hasPosition
+		? -MOMENTUM_LONG_CONFIRMATION
+		: MOMENTUM_LONG_CONFIRMATION;
+
 	return {
 		signal,
 		momentumShort,
@@ -248,6 +292,7 @@ export function computeStrategySnapshot(input: SignalInput): StrategySnapshot {
 		volatility,
 		priceChangePct,
 		confidence,
+		rawConfidence,
 		cooldownActive,
 		notes,
 		targetPositionSize,
@@ -265,8 +310,8 @@ export function computeStrategySnapshot(input: SignalInput): StrategySnapshot {
 		volatilityGate: !withinVolatilityRange,
 		historyGate: !sufficientHistory,
 		momentumGate,
-		momentumShortThreshold: MOMENTUM_BUY_THRESHOLD,
-		momentumLongThreshold: MOMENTUM_LONG_CONFIRMATION,
+		momentumShortThreshold,
+		momentumLongThreshold,
 	};
 }
 
@@ -309,14 +354,23 @@ function deriveStopPrice(
 	minDistance: number,
 ): number | null {
 	if (!(latestPrice > 0)) return null;
-	const baseline = latestPrice - Math.max(minDistance, EPSILON);
+	// Baseline: 1.5% below entry (was 2%)
+	const baseline = latestPrice * 0.985;
 	if (baseline <= 0) {
 		return Math.max(latestPrice * 0.5, EPSILON);
 	}
 	if (supportLevel === null) {
 		return baseline;
 	}
+	// Use support but ensure it's not too tight
 	const candidate = Math.min(supportLevel, baseline);
+	const distance = latestPrice - candidate;
+	
+	// Ensure minimum 0.75% distance (half of baseline)
+	if (distance < latestPrice * 0.0075) {
+		return latestPrice * 0.9925; // 0.75% below entry
+	}
+	
 	return candidate > 0 ? candidate : baseline;
 }
 
@@ -326,11 +380,15 @@ function deriveTargetPrice(
 	minDistance: number,
 ): number | null {
 	if (!(latestPrice > 0)) return null;
-	const baseline = latestPrice + Math.max(minDistance, EPSILON);
+	// Baseline: 3% above entry for 2:1 R:R (was 4%)
+	const baseline = latestPrice * 1.03;
 	if (resistanceLevel === null) {
 		return baseline;
 	}
-	const candidate = Math.max(resistanceLevel, baseline);
+	// Use resistance but cap at 5% above entry to keep targets achievable
+	const maxTarget = latestPrice * 1.05;
+	const candidate = Math.min(Math.max(resistanceLevel, baseline), maxTarget);
+	
 	return candidate > latestPrice ? candidate : baseline;
 }
 

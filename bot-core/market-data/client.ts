@@ -2,6 +2,7 @@ import EventEmitter from "eventemitter3";
 import WebSocket from "ws";
 import { config } from "../lib/config";
 import type { MarketQuote } from "../lib/types";
+import { normalizeHyperliquidTimestamp } from "../lib/timestamp-utils";
 
 export interface MarketDataEvents {
 	quote: (quote: MarketQuote) => void;
@@ -278,6 +279,9 @@ export class MarketDataClient extends EventEmitter<MarketDataEvents> {
 			ask = askLevel ? Number(askLevel.px) : null;
 		}
 
+		// Normalize timestamp to milliseconds
+		const normalizedTime = normalizeHyperliquidTimestamp(time);
+
 		const quote: MarketQuote = {
 			coin,
 			bid: typeof bid === "number" ? bid : null,
@@ -290,7 +294,7 @@ export class MarketDataClient extends EventEmitter<MarketDataEvents> {
 				ask !== undefined
 					? ((ask - bid) / ((ask + bid) / 2)) * 10_000
 					: null,
-			updatedAt: time,
+			updatedAt: normalizedTime,
 		};
 		this.emit("quote", quote);
 	}

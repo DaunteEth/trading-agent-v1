@@ -22,7 +22,17 @@ vi.mock("../../lib/convex-client", () => ({
 		},
 		query: (...args: unknown[]) => {
 			mockQuery(...args);
-			return Promise.resolve(mockTrades);
+			// Track call count to determine which query is being called:
+			// First call is getRecentTrades, second call is getLatest
+			const callCount = mockQuery.mock.calls.length;
+			
+			if (callCount === 1) {
+				// First call: getRecentTrades returns { trades: T[], isDone: boolean, continueCursor?: string }
+				return Promise.resolve({ trades: mockTrades, isDone: true });
+			}
+			
+			// Second call: getLatest returns a single botState object or null
+			return Promise.resolve(null);
 		},
 	}),
 }));
@@ -84,7 +94,7 @@ describe("Convex replay integration", () => {
 		];
 
 		const { executePaperTrade } = await loadExecutor();
-		const first = executePaperTrade({
+		const first = await executePaperTrade({
 			coin: "ETH",
 			side: "buy",
 			size: 1,
@@ -99,6 +109,7 @@ describe("Convex replay integration", () => {
 				cooldownActive: false,
 				priceChangePct: 0,
 				confidence: 0,
+				rawConfidence: 0,
 				notes: "test",
 				targetPositionSize: 0,
 				historySamples: 0,
@@ -120,9 +131,9 @@ describe("Convex replay integration", () => {
 			},
 		latencyMs: 20,
 	});
-		expect(first.success).toBe(true);
+		expect(await first.success).toBe(true);
 
-		const second = executePaperTrade({
+		const second = await executePaperTrade({
 			coin: "ETH",
 			side: "sell",
 			size: 0.4,
@@ -137,6 +148,7 @@ describe("Convex replay integration", () => {
 				cooldownActive: false,
 				priceChangePct: 0,
 				confidence: 0,
+				rawConfidence: 0,
 				notes: "test",
 				targetPositionSize: 0,
 				historySamples: 0,

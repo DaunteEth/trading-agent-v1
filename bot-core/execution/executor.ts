@@ -1,6 +1,7 @@
 import { api } from "../../convex/_generated/api";
 import { config } from "../lib/config";
 import { getConvexClient } from "../lib/convex-client";
+import { marketState } from "../market-data";
 import type {
 	CadenceLabel,
 	PortfolioState,
@@ -12,6 +13,31 @@ import type {
 
 const EPSILON = 1e-8;
 
+const HYDRATION_CHECK_INTERVAL_MS = 5_000;
+const MARK_PRICE_UPDATE_INTERVAL_MS = 5_000; // Batch mark price updates every 5 seconds
+
+let lastMarkPriceUpdateMs = 0;
+let pendingMarkPriceUpdates = false;
+
+type StoredPosition = {
+	size?: number;
+	avgEntryPrice?: number;
+	lots?: Array<{ size?: number; price?: number; openedAt?: number }>;
+	stopPrice?: number;
+	targetPrice?: number;
+};
+
+type StoredBotStateDoc = {
+	balance?: number;
+	realizedPnl?: number;
+	openRisk?: number;
+	equity?: number;
+	ts?: number;
+	markPrices?: Record<string, number>;
+	positions?: Record<string, StoredPosition>;
+	_creationTime?: number;
+};
+
 const portfolio: PortfolioState = {
 	balance: config.paperStartingBalance,
 	positions: {},
@@ -21,6 +47,8 @@ const portfolio: PortfolioState = {
 	openRisk: 0,
 	equity: config.paperStartingBalance,
 };
+let lastHydratedSnapshotTs = portfolio.updatedAt;
+let lastHydrationCheckMs = 0;
 
 function cloneLots(lots: PositionLot[]): PositionLot[] {
 	return lots.map((lot) => ({ ...lot }));
@@ -72,6 +100,90 @@ function recomputePortfolioMetrics(coin: string, price: number) {
 	portfolio.equity = equity;
 }
 
+export function updateMarkPricesFromQuotes(): void {
+	const now = Date.now();
+	
+	// Don't update if portfolio isn't initialized
+	if (!portfolio.updatedAt || portfolio.updatedAt === 0) {
+		return;
+	}
+	
+	// Update mark prices from marketState for all positions
+	let hasUpdates = false;
+	for (const [coin, position] of Object.entries(portfolio.positions)) {
+		if (position.size <= EPSILON) continue;
+		
+		const quote = marketState.getQuote(coin);
+		if (!quote) continue;
+		
+		// Use mid price (average of bid/ask) or last price
+		const markPrice = 
+			quote.bid && quote.ask
+				? (quote.bid + quote.ask) / 2
+				: quote.last ?? position.avgEntryPrice;
+		
+		if (markPrice > 0 && markPrice !== portfolio.markPrices[coin]) {
+			portfolio.markPrices[coin] = markPrice;
+			hasUpdates = true;
+		}
+	}
+	
+	// Recompute equity and open risk if mark prices changed
+	if (hasUpdates) {
+		let openRisk = 0;
+		let equity = portfolio.balance;
+		
+		for (const [asset, position] of Object.entries(portfolio.positions)) {
+			if (position.size <= EPSILON) continue;
+			const markPrice = portfolio.markPrices[asset] ?? position.avgEntryPrice;
+			openRisk += Math.abs(position.size * markPrice);
+			equity += position.size * markPrice;
+		}
+		
+		portfolio.openRisk = openRisk;
+		portfolio.equity = equity;
+		pendingMarkPriceUpdates = true;
+	}
+	
+	// Batch persist to Convex every MARK_PRICE_UPDATE_INTERVAL_MS
+	if (pendingMarkPriceUpdates && now - lastMarkPriceUpdateMs >= MARK_PRICE_UPDATE_INTERVAL_MS) {
+		portfolio.updatedAt = now;
+		lastMarkPriceUpdateMs = now;
+		pendingMarkPriceUpdates = false;
+		
+		const convex = getConvexClient();
+		
+		// FIXED: Always update state when mark prices change, regardless of balance
+		// This ensures state syncs even when portfolio is underwater
+		if (portfolio.updatedAt > 0 && Object.keys(portfolio.positions).length > 0) {
+			void convex
+				.mutation(api.botState.upsert.upsertState, {
+					timestamp: portfolio.updatedAt,
+					balance: portfolio.balance,
+					realizedPnl: portfolio.realizedPnl,
+					openRisk: portfolio.openRisk,
+					equity: portfolio.equity,
+					markPrices: portfolio.markPrices,
+					positions: Object.fromEntries(
+						Object.entries(portfolio.positions).map(([asset, position]) => [
+							asset,
+							{
+								size: position.size,
+								avgEntryPrice: position.avgEntryPrice,
+								lots: position.lots.map((lot) => ({ ...lot })),
+								...(position.stopPrice !== undefined && { stopPrice: position.stopPrice }),
+								...(position.targetPrice !== undefined && { targetPrice: position.targetPrice }),
+							},
+						]),
+					),
+				})
+				.catch((error) => {
+					console.error("Convex mark price update failed", error);
+				});
+		}
+	}
+}
+
 export interface ExecutionRequest {
 	coin: string;
 	side: TradeSide;
@@ -89,13 +201,19 @@ export interface ExecutionResult {
 	logEntry?: TradeLogEntry;
 }
 
-export function executePaperTrade(request: ExecutionRequest): ExecutionResult {
+export async function executePaperTrade(request: ExecutionRequest): Promise<ExecutionResult> {
 	const { coin, side, size, price } = request;
 	if (size <= 0) {
 		return { success: false, message: "Trade size must be positive." };
 	}
 
 	const notional = size * price;
+	if (notional < config.strategy.minTradeNotional) {
+		return { 
+			success: false, 
+			message: `Trade notional $${notional.toFixed(2)} below minimum $${config.strategy.minTradeNotional}` 
+		};
+	}
 	if (side === "buy" && notional > config.risk.maxNotional) {
 		return { success: false, message: "Trade exceeds max notional." };
 	}
@@ -190,10 +308,17 @@ export function executePaperTrade(request: ExecutionRequest): ExecutionResult {
 						(acc, lot) => acc + lot.size * lot.price,
 						0,
 					) / newSize;
+		
+		// Extract stop/target prices from filters for long positions
+		const stopPrice = request.filters.stopPrice ?? undefined;
+		const targetPrice = request.filters.targetPrice ?? undefined;
+		
 		portfolio.positions[coin] = {
 			size: newSize,
 			avgEntryPrice: newAvg,
 			lots: cloneLots(lotsAfterTrade),
+			stopPrice,
+			targetPrice,
 		};
 		positionSizeAfter = newSize;
 	} else {
@@ -240,10 +365,14 @@ export function executePaperTrade(request: ExecutionRequest): ExecutionResult {
 					(acc, lot) => acc + lot.size * lot.price,
 					0,
 				) / remainingSize;
+			// Preserve stop/target prices if position remains
+			const existingPosition = portfolio.positions[coin];
 			portfolio.positions[coin] = {
 				size: remainingSize,
 				avgEntryPrice: newAvg,
 				lots: cloneLots(lotsAfterTrade),
+				stopPrice: existingPosition?.stopPrice,
+				targetPrice: existingPosition?.targetPrice,
 			};
 			positionSizeAfter = remainingSize;
 		}
@@ -252,6 +381,7 @@ export function executePaperTrade(request: ExecutionRequest): ExecutionResult {
 	recomputePortfolioMetrics(coin, price);
 
 	portfolio.updatedAt = Date.now();
+	lastHydratedSnapshotTs = portfolio.updatedAt;
 	const balanceAfter = portfolio.balance;
 	const equityAfter = portfolio.equity;
 	const openRiskAfter = portfolio.openRisk;
@@ -269,49 +399,148 @@ export function executePaperTrade(request: ExecutionRequest): ExecutionResult {
 		latencyMs: request.latencyMs,
 		rationale: request.rationale,
 		filters: filtersPayload,
-		realizedPnl,
+		realizedPnl: realizedPnl ?? 0,
 		positionSizeAfter,
 		lotsAfter: lotsPayload,
 		cadence,
 		balanceAfter,
 		equityAfter,
 		openRiskAfter,
+		stopPrice: side === "buy" ? request.filters.stopPrice ?? undefined : undefined,
+		targetPrice: side === "buy" ? request.filters.targetPrice ?? undefined : undefined,
+		entryPrice: side === "buy" ? price : (existingPositionRecord?.avgEntryPrice ?? undefined),
 	};
 
 	const convex = getConvexClient();
-	void convex
-		.mutation(api.functions.trades.logTrade.logTrade, { trade: logEntry })
-		.catch((error) => {
-			console.error("Convex logging failed", error);
-		});
-	void convex
-		.mutation(api.functions.botState.upsert.upsertState, {
-			timestamp: portfolio.updatedAt,
-			balance: portfolio.balance,
-			realizedPnl: portfolio.realizedPnl,
-			openRisk: portfolio.openRisk,
-			equity: portfolio.equity,
-			markPrices: portfolio.markPrices,
-			positions: Object.fromEntries(
-				Object.entries(portfolio.positions).map(([asset, position]) => [
-					asset,
-					{
-						size: position.size,
-						avgEntryPrice: position.avgEntryPrice,
-						lots: position.lots.map((lot) => ({ ...lot })),
-					},
-				]),
-			),
-		})
-		.catch((error) => {
-			console.error("Convex botState update failed", error);
-		});
+
+	// Log trade first (primary event)
+	try {
+		await convex.mutation(api.trades.logTrade.logTrade, { trade: logEntry });
+	} catch (error) {
+		console.error("Failed to log trade to Convex:", error);
+		// Continue - don't fail the trade because of logging
+	}
+
+	// Update bot state (secondary, can be eventual)
+	// Only upsert if portfolio has valid data
+	if (portfolio.updatedAt > 0) {
+		void convex
+			.mutation(api.botState.upsert.upsertState, {
+				timestamp: portfolio.updatedAt,
+				balance: portfolio.balance,
+				realizedPnl: portfolio.realizedPnl,
+				openRisk: portfolio.openRisk,
+				equity: portfolio.equity,
+				markPrices: portfolio.markPrices,
+				positions: Object.fromEntries(
+					Object.entries(portfolio.positions).map(([asset, position]) => [
+						asset,
+						{
+							size: position.size,
+							avgEntryPrice: position.avgEntryPrice,
+							lots: position.lots.map((lot) => ({ ...lot })),
+							...(position.stopPrice !== undefined && { stopPrice: position.stopPrice }),
+							...(position.targetPrice !== undefined && { targetPrice: position.targetPrice }),
+						},
+					]),
+				),
+			})
+			.catch((error) => {
+				console.error("Failed to update bot state in Convex:", error);
+				// Non-blocking - state will sync on next update
+			});
+	}
 
 	return {
 		success: true,
 		message: `Executed ${side} ${size} ${coin} @ ${price}`,
 		logEntry,
 	};
+}
+
+export async function ensurePortfolioHydrated(force = false): Promise<void> {
+	const now = Date.now();
+	if (!force && now - lastHydrationCheckMs < HYDRATION_CHECK_INTERVAL_MS) {
+		return;
+	}
+	lastHydrationCheckMs = now;
+	try {
+		const convex = getConvexClient();
+		const latest = await convex.query(
+			api.botState.getLatest.getLatest,
+			{},
+		);
+		if (!latest) {
+			if (force) {
+				resetPortfolioState();
+			} else {
+				// Initialize with default values if no state exists
+				if (!portfolio.updatedAt || portfolio.updatedAt === 0) {
+					resetPortfolioState();
+				}
+			}
+			return;
+		}
+		const doc = latest as StoredBotStateDoc;
+		const snapshotTs =
+			typeof doc.ts === "number" ? doc.ts : doc._creationTime ?? now;
+		if (!force && snapshotTs <= lastHydratedSnapshotTs) {
+			return;
+		}
+
+		portfolio.balance = doc.balance ?? config.paperStartingBalance;
+
+		const storedPositions = doc.positions ?? {};
+
+		const hydratedPositions: PortfolioState["positions"] = {};
+		for (const [asset, position] of Object.entries(storedPositions)) {
+			const size = position.size ?? 0;
+			const avgEntryPrice = position.avgEntryPrice ?? 0;
+			const lots =
+				position.lots?.map((lot) => ({
+					size: lot.size ?? 0,
+					price: lot.price ?? avgEntryPrice,
+					openedAt: lot.openedAt ?? snapshotTs,
+				})) ?? [];
+			hydratedPositions[asset] = {
+				size,
+				avgEntryPrice,
+				lots,
+				stopPrice: position.stopPrice,
+				targetPrice: position.targetPrice,
+			};
+		}
+		portfolio.positions = hydratedPositions;
+
+		portfolio.realizedPnl = doc.realizedPnl ?? 0;
+		portfolio.markPrices = { ...(doc.markPrices ?? {}) };
+		for (const [asset, position] of Object.entries(portfolio.positions)) {
+			if (!Number.isFinite(portfolio.markPrices[asset])) {
+				portfolio.markPrices[asset] = position.avgEntryPrice;
+			}
+		}
+
+		if (Object.keys(portfolio.positions).length === 0) {
+			portfolio.openRisk = 0;
+			portfolio.equity = portfolio.balance;
+		} else {
+			for (const [asset, position] of Object.entries(portfolio.positions)) {
+				const markPrice =
+					portfolio.markPrices[asset] ?? position.avgEntryPrice;
+				recomputePortfolioMetrics(asset, markPrice);
+			}
+		}
+
+		portfolio.updatedAt = snapshotTs;
+		lastHydratedSnapshotTs = snapshotTs;
+	} catch (error) {
+		console.error("Failed to hydrate portfolio from Convex:", error);
+		// Initialize with default values on error to prevent startup failure
+		if (!portfolio.updatedAt || portfolio.updatedAt === 0) {
+			console.log("Initializing portfolio with default values due to hydration error");
+			resetPortfolioState();
+		}
+	}
 }
 
 export function getPortfolioState(): Readonly<PortfolioState> {
@@ -322,6 +551,8 @@ export function getPortfolioState(): Readonly<PortfolioState> {
 				size: position.size,
 				avgEntryPrice: position.avgEntryPrice,
 				lots: position.lots.map((lot) => ({ ...lot })),
+				stopPrice: position.stopPrice,
+				targetPrice: position.targetPrice,
 			},
 		]),
 	);
@@ -347,4 +578,5 @@ export function resetPortfolioState(
 	portfolio.markPrices = { ...(options.markPrices ?? {}) };
 	portfolio.openRisk = 0;
 	portfolio.equity = balance;
+	lastHydratedSnapshotTs = portfolio.updatedAt;
 }

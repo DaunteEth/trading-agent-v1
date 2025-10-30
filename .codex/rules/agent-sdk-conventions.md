@@ -14,12 +14,23 @@ The trading agent relies on predictable OpenAI Agents SDK patterns to stay safe,
 - Surface structured JSON from tools when the agent needs machine-readable data (e.g. momentum score, cooldown window, support/resistance snapshot, risk/reward ratio). Avoid free-form strings when parsing is required.
 - Capture tool latency metrics (start/end timestamps) and forward them to Convex for post-trade analysis.
 
+### Schema Guidelines for OpenAI Compatibility
+- **Optional parameters**: Use `z.nullish()` instead of `z.optional()` for OpenAI API compatibility
+  - Convert `null` to `undefined` when passing to Convex: `{ param: param ?? undefined }`
+- **Complex objects**: Serialize to JSON string instead of passing as nested Zod objects
+  - Use `z.string().describe("JSON string of TypeName")` for complex types
+  - Parse in execute function: `const obj = JSON.parse(jsonParam) as TypeName`
+  - Example: `StrategySnapshot` should be passed as JSON string, not `z.object()`
+- **Record types**: Avoid `z.record()` for complex objects; use JSON string serialization instead
+- **Type keys**: Ensure all schema properties generate JSON schema with explicit `type` key
+  - `z.any()` doesn't work - use explicit types or JSON strings
+
 ## 3. Guardrails & Safety
 - Set `maxTurns` (≤5) to bound latency and prevent runaway loops (current trading agent limit: 5).
 - Attach output guardrails or schema validation when the agent must return structured summaries.
 - Use `needsApproval: true` for any tool that could modify configuration, deploy, or send real orders (future live trading scenarios).
 - On tool failure or stale data, the agent must return `hold` (no trade). Document this fallback and enforce it in the instructions.
-- The runner normalises HOLD logs using the latest `compute_signal` snapshot; never depend on GPT-authored prose for audit-critical metrics (risk/reward, support/resistance, last price).
+- The runner normalises HOLD logs using the latest `compute_signal` snapshot; that snapshot carries gating flags (`riskRewardGate`, `openRiskGate`, `volatilityGate`, `historyGate`, `momentumGate`) and `rawConfidence` so audit tooling can see why a trade was skipped. Never depend on GPT-authored prose for audit-critical metrics.
 
 ## 4. Context Management
 - Each run operates statelessly aside from market buffers; no long-lived conversation thread is required.

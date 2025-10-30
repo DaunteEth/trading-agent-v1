@@ -18,7 +18,7 @@
 | Ticker Registry | Convex-backed ticker metadata, alias resolution, activation events | TBD | In progress | Registry seeds majors + watchlist, integrates with live runner; regression tests for alias fallback queued |
 | Trading Agent | GPT-4.1 agent with market info, signal, and execution tools | TBD | In progress | Prompt enforces deterministic signal execution, risk/reward gating, and cadence-specific rationale; tool telemetry captured with cadence tags and maxTurns raised to 5. |
 | Strategy Tools | Deterministic signal computations (momentum/volatility); accessible via tool API | TBD | In progress | Adds volatility floor + full-exit momentum thresholds, computes support/resistance snapshots + risk/reward, exposes `targetPositionSize`, and is covered by fresh Vitest scenarios. |
-| Execution & Risk | Paper fill simulation, position tracking, risk guardrails, cooldowns | TBD | In progress | Executor enforces per-symbol unit caps, open-risk ceiling, deterministic risk/reward revalidation, adaptive SELL sizing, FIFO lots, and logs cadence/balance/equity/open-risk snapshots to Convex. |
+| Execution & Risk | Paper fill simulation, position tracking, risk guardrails, cooldowns | TBD | In progress | Executor enforces per-symbol unit caps, open-risk ceiling, deterministic risk/reward revalidation (default 2:1 floor), adaptive SELL sizing, FIFO lots, and now hydrates in-memory state from Convex `botState` to keep trades/balance in sync. |
 | Convex Integration | Schema + mutations/queries for trades, metrics, bot state | TBD | In progress | Trades + cadence logging live, botState upsert/query persist paper portfolio snapshots incl. mark prices + utilisation, generated API references enforced |
 | Performance Analyzer | Scheduled review (cron or Node task), KPI computation, optional GPT commentary | TBD | In progress | Analyzer now reports per-market win rates, volatility buckets, drawdown; GPT commentary pending |
 | Bot Runner | Event/interval loop, throttle policy, structured logging, error handling | TBD | In progress | High/medium cadence scheduler with global diagnostics in place; next: wire live WS integration gates |
@@ -54,6 +54,7 @@
 - Surface analyzer output in dashboard; add alert thresholds once telemetry plan is in place.
 - Backtest support/resistance quantiles and risk/reward threshold against live feed archives to tune defaults.
 - Schedule medium-cadence dry run to validate new HOLD formatter against live data snapshots; wire regression hook into runner tests. ✅ (cron `mediumCadenceDryRun`)
+- Monitor hydration sync telemetry after paper resets; add alerting if Convex snapshots stop advancing.
 
 ## Risks & Open Decisions
 - Determine acceptable GPT latency budget per trade decision (target < 1.5s).
@@ -80,3 +81,4 @@
 - 2025-10-28 – Implemented volatility floor + adaptive SELL exits, enforced per-coin unit caps and open-risk gating, extended performance analyzer with per-market KPIs, and refreshed docs/tests accordingly.
 - 2025-10-29 – Added support/resistance derived risk-reward screening to strategy tools, updated trading-agent prompts/tool wiring (maxTurns=5), refreshed Vitest coverage, and ran `pnpm reset:paper` to baseline the paper portfolio.
 - 2025-10-30 – Captured `lastPrice` in strategy snapshots, replaced LLM HOLD prose with deterministic formatter, scheduled medium cadence dry-run cron `mediumCadenceDryRun`, and updated docs/tests accordingly.
+- 2025-10-30 – Added Convex-backed portfolio hydration (executor auto-syncs with `botState`), lowered default `STRATEGY_MIN_RISK_REWARD` to 2, and hardened paper reset tooling/logs.

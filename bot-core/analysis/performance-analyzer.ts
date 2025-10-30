@@ -36,10 +36,11 @@ const VOLATILITY_THRESHOLDS = [0.0003, 0.0006, 0.001];
 
 export async function runPerformanceAnalysis(): Promise<MetricSummary> {
 	const convex = getConvexClient();
-	const trades = await convex.query(
-		api.functions.trades.getRecentTrades.getRecentTrades,
+	const result = await convex.query(
+		api.trades.getRecentTrades.getRecentTrades,
 		{ limit: PERFORMANCE_HISTORY_LIMIT },
 	);
+	const trades = result.trades;
 
 	let wins = 0;
 	let losses = 0;
@@ -123,7 +124,7 @@ export async function runPerformanceAnalysis(): Promise<MetricSummary> {
 	}
 
 	const latestState = await convex.query(
-		api.functions.botState.getLatest.getLatest,
+		api.botState.getLatest.getLatest,
 		{},
 	);
 	const openRisk = latestState?.openRisk ?? 0;

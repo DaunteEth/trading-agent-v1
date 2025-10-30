@@ -35,6 +35,7 @@ const filters = {
 	targetPositionSize: 0,
 	historySamples: 0,
 	historyDurationSec: 0,
+	rawConfidence: 0,
 	lastPrice: 0,
 	supportLevel: null,
 	resistanceLevel: null,
@@ -65,7 +66,7 @@ beforeEach(() => {
 describe("executePaperTrade", () => {
 	it("rejects trades that exceed max notional", async () => {
 		const { executePaperTrade } = await loadExecutor();
-		const result = executePaperTrade({
+		const result = await executePaperTrade({
 			coin: "ETH",
 			side: "buy",
 			size: 200,
@@ -80,7 +81,7 @@ describe("executePaperTrade", () => {
 
 	it("executes buy trades and logs to Convex", async () => {
 	const executor = await loadExecutor();
-	const result = executor.executePaperTrade({
+	const result = await executor.executePaperTrade({
 		coin: "ETH",
 		side: "buy",
 		size: 1,
@@ -105,7 +106,7 @@ describe("executePaperTrade", () => {
 
 	it("realizes pnl on partial exit and updates portfolio snapshot", async () => {
 	const executor = await loadExecutor();
-	const entry = executor.executePaperTrade({
+	const entry = await executor.executePaperTrade({
 		coin: "ETH",
 		side: "buy",
 		size: 1,
@@ -116,7 +117,7 @@ describe("executePaperTrade", () => {
 		});
 		expect(entry.success).toBe(true);
 
-	const exit = executor.executePaperTrade({
+	const exit = await executor.executePaperTrade({
 		coin: "ETH",
 		side: "sell",
 		size: 0.4,
@@ -143,7 +144,7 @@ expect(exit.logEntry?.lotsAfter).toBeDefined();
 
 	it("rejects sell trades when position size is insufficient", async () => {
 		const { executePaperTrade } = await loadExecutor();
-		const result = executePaperTrade({
+		const result = await executePaperTrade({
 			coin: "ETH",
 			side: "sell",
 			size: 1,
