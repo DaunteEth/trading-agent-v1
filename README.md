@@ -229,50 +229,112 @@ pnpm reset:paper --balance 1000  # Default balance: 1000 USDC
 - `HYPERLIQUID_PRIVATE_KEY` - Wallet private key
 - `HYPERLIQUID_WALLET_ADDRESS` - Wallet address
 
+### Complete Credentials Reference
+
+Use this command to view your current credentials:
+```bash
+cat .env.local | grep -v "^#" | grep -v "^$"
+```
+
+**Required Credentials (System won't work without these):**
+
+| Variable | Purpose | Where to Get |
+|----------|---------|--------------|
+| `OPENAI_API_KEY` | AI trading decisions | [platform.openai.com](https://platform.openai.com) → API Keys |
+| `CONVEX_URL` | Database connection | [convex.dev](https://convex.dev) → Project Dashboard |
+| `CONVEX_DEPLOYMENT` | Deployment target | Convex Dashboard → Settings |
+
+**Optional Credentials (For specific features):**
+
+| Variable | Purpose | Required For |
+|----------|---------|--------------|
+| `CONVEX_DEPLOY_KEY` | CLI deployment auth | Running `npx convex deploy` from terminal |
+| `PERPLEXITY_API_KEY` | Alternative AI model | Using Perplexity instead of OpenAI |
+| `EXA_API_KEY` | Web search tool | Analysis agent web research |
+| `OPENROUTER_API_KEY` | Multi-model routing | Using OpenRouter for model fallbacks |
+| `HYPERLIQUID_PRIVATE_KEY` | Live trading | When `HYPERLIQUID_ENABLE_EXECUTION=true` |
+| `HYPERLIQUID_API_KEY` | Wallet address | Live execution (alternative to private key) |
+
+**View Example Configuration:**
+```bash
+cat .env.example
+```
+
+**Current Configuration Overview:**
+```bash
+# View only non-empty credentials (masks sensitive values)
+cat .env.local | grep "=" | grep -v "^#" | awk -F= '{print $1 "=" (length($2) > 20 ? substr($2, 1, 8) "..." : $2)}'
+```
+
 ---
 
 ## Starting the System
 
-### Start the Trading Bot
+### 🚀 Quick Start (UI-First Approach)
+
+**The bot is designed to be controlled entirely from the UI** - no command-line interaction needed for normal usage.
+
+#### Step 1: Start UI Dashboard
 
 ```bash
-# Development mode (paper trading)
+cd ui
+pnpm dev
+```
+
+The dashboard will be available at **`http://localhost:8080`** (default Vite port).
+
+#### Step 2: Start Trading Bot Backend
+
+```bash
+# In a new terminal
 pnpm dev:bot
-
-# Or directly
-pnpm exec tsx bot-core/main.ts
 ```
 
-**Expected output:**
+**Expected startup output:**
 ```
-Warming up market data feed for 3000ms before first decision...
-Live runner started for BTC, ETH, SOL, BNB, SUI, LINK, ZEC, HYPE
-High cadence: 1000ms | Medium cadence: 300000ms
+[main] Loaded 0 active trading rules from Convex
+[main] Warming up historical data for 8 coins (24h lookback)...
+[HistoricalWarmup] Loaded 481 candles (1106 trades) for BTC
+[HistoricalWarmup] Loaded 481 candles (8970 trades) for ETH
+... (all 8 coins)
+[main] Historical warmup complete: 8 coins, 3848 candles, 511124 trades in 22994ms
+[BotControl] Current state: PAUSED ⏸️  - waiting for UI Start button...
+Live runner started | high cadence 60000ms | medium cadence 300000ms
 Live execution DISABLED - paper trading only
 ```
 
-### Start the UI Dashboard
+#### Step 3: Control from UI
+
+1. Open `http://localhost:8080` in your browser
+2. Navigate to the **LIVE** dashboard (default view)
+3. Bot status shows "**Stopped**" with a green "**Start**" button
+4. Click "**Start**" to begin trading
+5. Bot status changes to "**Running**" and decisions begin appearing
+
+**That's it!** No command-line interaction needed.
+
+### UI-Based Bot Control
+
+| Action | How | Result |
+|--------|-----|--------|
+| **Start Bot** | Click "Start" button in header | Bot begins making trading decisions on all active pairs |
+| **Stop Bot** | Click "Stop" button in header | Bot pauses trading (preserves session, can resume) |
+| **Stop All** | Click "Stop All" button | Force-stops all instances and syncs state |
+| **View Status** | Header shows "Running" / "Stopped" | Real-time bot state with heartbeat monitoring |
+
+### Alternative: Manual Start (Development)
+
+If you prefer to run the bot directly without UI control:
 
 ```bash
-# Development mode
-pnpm dev:ui
-
-# Or build and preview
-pnpm build:ui
-pnpm preview:ui
-```
-
-The dashboard will be available at `http://localhost:5173` (or configured port).
-
-### Run Both Together
-
-```bash
-# Terminal 1: Bot
+# Terminal 1: Bot (auto-starts trading)
 pnpm dev:bot
 
-# Terminal 2: UI
+# Terminal 2: UI (for monitoring)
 pnpm dev:ui
 ```
+
+**Note:** Bot will start in PAUSED state and wait for UI "Start" button unless you want it to run headless.
 
 ---
 
@@ -573,11 +635,85 @@ ui/src/
 - Automatic re-renders on data changes
 
 **Pages:**
-- **LIVE** - Main dashboard with account value, metrics, positions
-- **TRADES** - Trade history with filters and pagination
-- **MARKETS** - Market overview with pair performance
-- **STRATEGY** - Base config + per-coin adaptive parameters
-- **CONFIG** - Bot configuration viewer
+
+#### 1. LIVE Dashboard (Default View)
+- **Account Metrics**: Starting balance, current balance, equity, open risk, realized P&L
+- **Live Ticker Bar**: Real-time prices for all 8 pairs (BTC, ETH, SOL, BNB, SUI, LINK, ZEC, HYPE)
+- **Performance Charts**: Account value over time, trade win/loss distribution
+- **Open Positions**: Current positions with entry price, current price, unrealized P&L
+- **Recent Trades**: Last 10 trades with P&L, stop/target hit status
+- **Trade Diagnostics**: Recent agent decisions with rationales and metrics
+
+#### 2. TRADES Page
+- **Trade History Table**: Paginated list of all trades
+- **Filters**: By coin, side (BUY/SELL), date range
+- **Columns**: Timestamp, Coin, Side, Size, Price, P&L, Stop Hit, Target Hit
+- **Summary Stats**: Total trades, total P&L, win rate
+- **Export**: CSV download available
+
+#### 3. MARKETS Page
+- **Live Prices**: Real-time bid/ask/last for all pairs
+- **24h Performance**: Price change, volume, high/low
+- **Pair Rankings**: Sort by performance, volume, volatility
+- **Market Indicators**: RSI, MACD, EMA values per pair
+
+#### 4. STRATEGY Page
+- **Feature Toggles**:
+  - Cooldown Protection (prevents rapid flip-flopping)
+  - Stale Data Check (blocks trades on old quotes)
+- **Base Configuration**:
+  - Min Risk/Reward ratio (default: 1.5)
+  - Volatility Floor (default: 0.0003)
+  - Support Percentile (default: 0.15)
+  - Resistance Percentile (default: 0.85)
+  - Min/Target Trade Notional (default: $50/$200)
+- **Per-Coin Adaptive Parameters**:
+  - 8 cards (one per active ticker)
+  - Shows current adaptive values
+  - Volatility floor, risk/reward, support/resistance overrides
+  - Performance metrics (trades, win rate, avg P&L)
+- **Recent Backtests**:
+  - Last 10 backtest results displayed at bottom
+  - Click to view full details
+  - Shows P&L, win rate, Sharpe ratio, duration
+
+#### 5. RULES Page
+- **Create New Rule**:
+  - Select coin (or "All Coins" for global rules)
+  - Choose indicator (RSI, MACD, EMA, ATR, Volume)
+  - Set condition (greater than, less than, equals)
+  - Define threshold value
+  - Choose action (block_trade, alert)
+  - Set priority (higher priority rules evaluated first)
+- **Active Rules List**:
+  - View all rules with enable/disable toggles
+  - Edit existing rules
+  - Delete rules
+  - Shows how many times each rule has fired
+- **Rule Evaluation**:
+  - Rules checked before every trade execution
+  - Highest priority blocking rule takes precedence
+  - All rule triggers logged to Convex
+
+#### 6. BACKTESTING Page
+- **Run Backtest Form** (left panel):
+  - Coin selector (all 8 active pairs)
+  - Timeframe selector (1min, 3min, 1hour, 4hour)
+  - Date range pickers (with smart defaults)
+  - Sampling factor slider
+  - Run button (triggers Convex action)
+- **Backtest Results List** (right panel):
+  - All historical backtests
+  - Filter by coin
+  - Sort by date, P&L, win rate
+  - Click to expand detailed trade list
+  - Metrics: Total trades, wins, losses, P&L, Sharpe, drawdown
+- **Detailed View** (when clicked):
+  - Full strategy parameters used
+  - Trade-by-trade breakdown
+  - Entry/exit prices and timestamps
+  - Individual trade P&L
+  - Duration and date range
 
 **Design:**
 - Alpha Arena-inspired compact layout
@@ -598,6 +734,102 @@ pnpm build:ui
 # Preview production build
 pnpm preview:ui
 ```
+
+---
+
+## AI-Driven Backtesting
+
+### Overview
+
+The backtesting system uses the **actual trading agent** to test strategy performance against historical data. This ensures backtest results accurately reflect live trading behavior.
+
+**Key Features:**
+- ✅ Uses same AI agent as live trading (not a simplified simulation)
+- ✅ Applies current strategy configuration and adaptive parameters
+- ✅ Respects all risk limits and trading rules
+- ✅ Processes historical candles sequentially (realistic time simulation)
+- ✅ Fully integrated with Convex (no local file creation)
+- ✅ Results viewable in UI immediately
+
+### Running Backtests from UI
+
+1. Open `http://localhost:8080` in browser
+2. Click **BACKTESTING** tab in navigation
+3. Configure backtest parameters:
+   - **Coin**: Select from BTC, ETH, SOL, BNB, SUI, LINK, ZEC, HYPE
+   - **Timeframe**: 1min, 3min, 1hour, or 4hour
+   - **Start Date**: Beginning of backtest period (defaults to yesterday)
+   - **End Date**: End of backtest period (defaults to today)
+   - **Sampling Factor**: How often to make decisions
+     - Fast (5): Decision every 5 candles
+     - Normal (10): Decision every 10 candles
+     - Slow (20): Decision every 20 candles
+4. Click **Run Backtest**
+5. Results appear below when complete (~10-60 seconds)
+
+### Data Requirements
+
+**Automatic Collection:**
+- Bot automatically records OHLCV candles to Convex while running
+- Historical warmup fetches 24 hours of candles on startup
+- Continuous recording stores all new candles
+
+**Check Available Data:**
+```bash
+# See BTC candle range
+npx convex run dataCollection/getHistoricalCandles:getHistoricalCandles \
+  '{"coin":"BTC","timeframe":"3min","startTimestamp":0,"endTimestamp":9999999999999,"limit":5}' \
+  | python3 -c "import sys,json; d=json.load(sys.stdin); print(f'First: {d[0][\"timestamp\"]} Last: {d[-1][\"timestamp\"]}')"
+```
+
+### Results Metrics
+
+- **Total Trades**: Number of round-trip buy/sell pairs
+- **Win Rate**: Percentage of profitable trades  
+- **Total P&L**: Net profit/loss in USD
+- **Sharpe Ratio**: Risk-adjusted return (higher = better)
+- **Max Drawdown**: Largest peak-to-trough decline
+- **Avg Trade P&L**: Average profit per trade
+
+### Backtest vs. Live Trading
+
+| Feature | Backtest | Live Trading |
+|---------|----------|--------------|
+| AI Agent | ✅ Same GPT-4.1 model | ✅ Same GPT-4.1 model |
+| Strategy Logic | ✅ Same deterministic filters | ✅ Same deterministic filters |
+| Risk Limits | ✅ Same executor validation | ✅ Same executor validation |
+| Trading Rules | ✅ Respects all rules | ✅ Respects all rules |
+| Adaptive Params | ✅ Uses current params | ✅ Uses current params |
+| Execution | Simulated fills | Paper trades or live orders |
+| Speed | Accelerated (sampling) | Real-time |
+
+### Interpreting Results
+
+**Good Backtest:**
+- Win rate > 50%
+- Total P&L > 0
+- Sharpe ratio > 1
+- Max drawdown < 10% of starting balance
+
+**Poor Backtest:**
+- Win rate < 40%
+- Total P&L < -5%
+- Sharpe ratio < 0
+- Max drawdown > 20%
+
+**Next Steps:**
+- Compare backtest results to live trading performance
+- Adjust strategy parameters if backtest underperforms
+- Run multiple backtests across different market conditions
+- Use Analysis Agent to review backtest metrics
+
+### Technical Details
+
+- **Implementation**: `convex/backtesting/runAIBacktest.ts` (Convex action with "use node")
+- **Data Source**: `convex/dataCollection/getHistoricalCandles.ts`
+- **Results Storage**: `convex/backtestResults` table
+- **UI Component**: `ui/src/components/backtesting/BacktestRunner.tsx`
+- **Sampling**: Adjustable to control speed vs. accuracy tradeoff
 
 ---
 
