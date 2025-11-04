@@ -49,14 +49,24 @@ export function AccountValueChart() {
 		}
 	}
 
+	// Check if all data points are from the same day
+	const isSameDay = chartData.length > 1 && (() => {
+		const dates = chartData.map(d => new Date(d.timestamp).toDateString());
+		return dates.every(d => d === dates[0]);
+	})();
+
 	const formatTime = (timestamp: number) => {
 		const date = new Date(timestamp);
-		if (timeRange === '24h') {
+		if (timeRange === '24h' || isSameDay) {
+			// Show time only when viewing 24h or all data is from same day
 			return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 		} else if (timeRange === '72h') {
-			return date.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + 
-			       date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+			// Show date + time for 72h view
+			const dateStr = date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+			const timeStr = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+			return `${dateStr} ${timeStr}`;
 		}
+		// Show date only for multi-day data
 		return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
 	};
 
@@ -123,6 +133,8 @@ export function AccountValueChart() {
 									tick={{ fill: 'hsl(var(--muted-foreground))' }}
 									tickLine={false}
 									axisLine={{ stroke: 'hsl(var(--border))' }}
+									minTickGap={50}
+									tickCount={6}
 								/>
 								<YAxis
 									stroke="hsl(var(--border))"
@@ -130,8 +142,9 @@ export function AccountValueChart() {
 									axisLine={{ stroke: 'hsl(var(--border))' }}
 									style={{ fontSize: '12px' }}
 									tick={{ fill: 'hsl(var(--muted-foreground))' }}
-									tickFormatter={(value) => `$${value.toFixed(0)}`}
-									domain={['auto', 'auto']}
+									tickFormatter={(value) => `$${value.toFixed(2)}`}
+									domain={[(dataMin: number) => Math.floor(dataMin - 5), (dataMax: number) => Math.ceil(dataMax + 5)]}
+									width={70}
 								/>
 								<Tooltip
 									contentStyle={{

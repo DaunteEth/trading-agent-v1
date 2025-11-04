@@ -21,13 +21,14 @@ crons.interval(
 	internal.cron.logCadenceSnapshot.logCadenceSnapshot,
 );
 
-crons.interval(
-	"mediumCadenceDryRun",
-	{
-		seconds: 900,
-	},
-	internal.cron.logMediumDryRun.logMediumCadenceDryRun,
-);
+// DISABLED: Dry runs not needed with live bot running
+// crons.interval(
+// 	"mediumCadenceDryRun",
+// 	{
+// 		seconds: 900,
+// 	},
+// 	internal.cron.logMediumDryRun.logMediumCadenceDryRun,
+// );
 
 // Add strategy analysis every 6 hours
 crons.interval(
@@ -37,5 +38,15 @@ crons.interval(
 	},
 	internal.cron.runStrategyAnalysis.runStrategyAnalysis,
 );
+
+// DISABLED: Indicators are computed in-memory by bot-core/market-data/state.ts
+// marketIndicators table not used - indicators cached in bot runtime with 30s TTL
+// crons.interval(
+// 	"computeIndicators",
+// 	{
+// 		seconds: 60,
+// 	},
+// 	internal.cron.computeIndicators.computeIndicators,
+// );
 
 export default crons;

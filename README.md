@@ -125,8 +125,8 @@ HYPERLIQUID_REST_URL=https://api.hyperliquid.xyz     # Optional
 HYPERLIQUID_COINS=BTC,ETH,SOL,BNB,SUI,LINK,ZEC,HYPE # Optional, defaults to all 8 pairs
 
 # Trading Cadence (Optional)
-HYPERLIQUID_HIGH_CADENCE_MS=1000      # Default: 1000ms (1 second)
-HYPERLIQUID_MEDIUM_CADENCE_MS=300000  # Default: 300000ms (5 minutes)
+HYPERLIQUID_HIGH_CADENCE_MS=60000     # Default: 60000ms (1 minute) - optimized for signal quality
+HYPERLIQUID_MEDIUM_CADENCE_MS=300000  # Default: 300000ms (5 minutes) - strategic review
 
 # Risk Management (Optional)
 RISK_MAX_OPEN_RISK_FRACTION=0.35      # Max openRisk/equity ratio
@@ -138,10 +138,22 @@ RISK_MAX_NOTIONAL=1000                # Max USD per trade
 STRATEGY_VOLATILITY_FLOOR=0.0003       # Minimum volatility for signals
 STRATEGY_MIN_TRADE_NOTIONAL=50        # Minimum USD per trade
 STRATEGY_TARGET_TRADE_NOTIONAL=200    # Target USD per trade
-STRATEGY_MIN_RISK_REWARD=2            # Minimum risk/reward ratio
-STRATEGY_SUPPORT_PERCENTILE=0.20      # Support level quantile
-STRATEGY_RESISTANCE_PERCENTILE=0.80   # Resistance level quantile
-STRATEGY_MIN_SAMPLES=120              # Minimum price samples
+STRATEGY_MIN_RISK_REWARD=1.5          # Minimum risk/reward ratio
+STRATEGY_SUPPORT_PERCENTILE=0.15      # Support level quantile (tighter stops)
+STRATEGY_RESISTANCE_PERCENTILE=0.85   # Resistance level quantile
+STRATEGY_MIN_SAMPLES=60               # Minimum price samples (reduced for 60s cadence)
+STRATEGY_COOLDOWN_HIGH_MS=45000       # Cooldown after trade on high cadence (45s, prevents flip-flop)
+STRATEGY_COOLDOWN_MEDIUM_MS=240000    # Cooldown after trade on medium cadence (240s)
+STRATEGY_STALE_THRESHOLD_MS=15000     # Market quote staleness tolerance (15s, handles queue delays)
+
+# Multi-Timeframe Analysis (NEW)
+STRATEGY_ENABLE_MULTIFRAME=true        # Enable multi-timeframe indicators
+STRATEGY_PRIMARY_TIMEFRAME=3min        # Primary decision timeframe
+STRATEGY_CONFIRMATION_TIMEFRAME=4hour  # Trend confirmation timeframe
+
+# Indicator Configuration (NEW)
+INDICATORS_CACHE_TTL_MS=60000          # Indicator cache lifetime (1 minute)
+HYPERLIQUID_REST_RATE_LIMIT_MS=500    # Rate limit for REST API calls
 
 # Live Trading (Optional - Paper trading by default)
 HYPERLIQUID_ENABLE_EXECUTION=false    # Set to true for live orders

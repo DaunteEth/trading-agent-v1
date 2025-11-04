@@ -185,7 +185,57 @@ className={stopHitRate > 0.7 ? 'text-error' : 'text-muted-foreground'}
 - Include TypeScript interfaces for props
 - Add JSDoc comments for complex components
 
-## 13. Alpha Arena Style Checklist
+## 13. Chat Interface Conventions
+
+### Strategy Chat Assistant UI
+- **Positioning**: Floating button in bottom-right corner (`fixed bottom-6 right-6`)
+- **Button Style**: 56px rounded-full with gradient, scale animation on hover
+- **Panel Overlay**: Full-screen backdrop with centered panel (`max-w-2xl h-[600px]`)
+- **Animations**: Framer Motion with slide-in/fade effects (0.2s duration)
+
+### Message Rendering
+- **Markdown Support**: Use `react-markdown` with `remark-gfm` for tables/lists
+- **User Messages**: Right-aligned, blue background (`bg-primary text-primary-foreground`)
+- **Assistant Messages**: Left-aligned, muted background (`bg-muted text-foreground`)
+- **Max Width**: 85% of panel width to allow visual flow
+- **Typography**: `text-sm` for message content, `text-xs` for metadata
+
+### Message Components
+```typescript
+// User message
+<div className="flex justify-end">
+  <div className="max-w-[85%] rounded-lg px-3 py-2 bg-primary text-primary-foreground">
+    {content}
+  </div>
+</div>
+
+// Assistant message with markdown
+<div className="flex justify-start">
+  <div className="max-w-[85%] rounded-lg px-3 py-2 bg-muted">
+    <MessageRenderer content={content} role="assistant" />
+  </div>
+</div>
+```
+
+### Typing Indicators
+- Show when `isSending === true`
+- Three bouncing dots with staggered delays (0ms, 150ms, 300ms)
+- Same styling as assistant messages
+
+### Session Persistence
+- Store `sessionId` in `localStorage.chatSessionId`
+- Restore on component mount
+- Clear on "New Chat" button click
+- Messages automatically load via Convex `useQuery`
+
+### Input Area
+- Textarea with min-height 60px, max-height 120px
+- Auto-resize with `resize-none`
+- Send on Enter, Shift+Enter for new line
+- Disable input when `isSending`
+- Show helper text: "Press Enter to send, Shift+Enter for new line"
+
+## 14. Alpha Arena Style Checklist
 
 - [ ] Horizontal ticker bar at top showing all active pairs
 - [ ] Minimal header (48px height)
@@ -195,4 +245,5 @@ className={stopHitRate > 0.7 ? 'text-error' : 'text-muted-foreground'}
 - [ ] Tight grid layouts for metrics
 - [ ] Small text sizes (10-12px) for secondary info
 - [ ] No excessive animations or motion
+- [ ] Strategy chat button in bottom-right with smooth animations
 

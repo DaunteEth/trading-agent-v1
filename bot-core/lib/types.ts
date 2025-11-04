@@ -1,3 +1,4 @@
+import type { AdaptiveParameters } from "../analysis/adaptive-strategy";
 export type TradeSide = "buy" | "sell";
 export type CadenceLabel = "high" | "medium" | "analysis" | "manual" | "backtest" | "monitor";
 
@@ -46,6 +47,7 @@ export interface StrategySnapshot {
 	momentumGate: boolean;
 	momentumShortThreshold: number;
 	momentumLongThreshold: number;
+	adaptiveParams?: AdaptiveParameters;
 }
 
 export interface PortfolioPosition {

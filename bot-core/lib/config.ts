@@ -65,6 +65,15 @@ const DEFAULT_MAX_UNITS_BY_SYMBOL: Record<string, number> = {
 	DEFAULT: Number.POSITIVE_INFINITY,
 };
 
+/**
+ * Consolidated risk limit constants - single source of truth
+ * Used across executor, strategy tools, and orchestrator
+ */
+export const RISK_LIMITS = {
+	ADVISORY_THRESHOLD: 0.35, // 35% - advisory gate threshold (warns but doesn't block)
+	HARD_SAFETY_LIMIT: 0.40,  // 40% - absolute executor block (cannot override)
+} as const;
+
 export const config = {
 	openAiApiKey: getEnv("OPENAI_API_KEY"),
 	decisionModel: process.env.OPENAI_DECISION_MODEL ?? "gpt-4.1",
@@ -72,13 +81,15 @@ export const config = {
 	convexUrl: getEnv("CONVEX_URL"),
 	convexDeployment: getEnv("CONVEX_DEPLOYMENT"),
 	hyperliquidWsUrl:
-		process.env.HYPERLIQUID_WS_URL ?? "wss://api.hyperliquid-testnet.xyz/ws",
+		process.env.HYPERLIQUID_WS_URL ?? "wss://api.hyperliquid.xyz/ws", // Mainnet default
 	hyperliquidRestUrl:
 		process.env.HYPERLIQUID_REST_URL ?? "https://api.hyperliquid.xyz",
 	hyperliquid: {
 		privateKey: process.env.HYPERLIQUID_PRIVATE_KEY,
 		walletAddress: process.env.HYPERLIQUID_WALLET_ADDRESS,
-		isTestnet: process.env.HYPERLIQUID_TESTNET !== "false",
+		isTestnet: process.env.HYPERLIQUID_TESTNET === "true", // Explicit opt-in for testnet
+		testnetPrivateKey: process.env.HYPERLIQUID_TESTNET_PRIVATE_KEY,
+		testnetWalletAddress: process.env.HYPERLIQUID_TESTNET_WALLET_ADDRESS,
 	},
 	paperBaseCurrency: process.env.PAPER_BASE_CURRENCY ?? "USDC",
 	paperStartingBalance: parseNumber(
@@ -146,10 +157,19 @@ export const config = {
 			process.env.STRATEGY_TARGET_TRADE_NOTIONAL,
 			200,
 		),
+		// Cooldown prevents rapid flip-flopping between BUY/SELL
+		// High cadence: 45s (0.75x of 60s interval)
+		// Medium cadence: 240s (0.8x of 300s interval)
+		cooldownHighMs: parseNumber(process.env.STRATEGY_COOLDOWN_HIGH_MS, 45_000),
+		cooldownMediumMs: parseNumber(process.env.STRATEGY_COOLDOWN_MEDIUM_MS, 240_000),
+		// Staleness tolerance for market quotes
+		// Increased from 5s to 15s to handle WebSocket queue processing delays
+		staleThresholdMs: parseNumber(process.env.STRATEGY_STALE_THRESHOLD_MS, 15_000),
 	},
 	latencyAlertThresholdMs: parseNumber(
 		process.env.LATENCY_ALERT_THRESHOLD_MS,
 		1500,
 	),
 	enableParallelWorkflow: process.env.ENABLE_PARALLEL_WORKFLOW !== "false",
+	historicalWarmupHours: parseNumber(process.env.HISTORICAL_WARMUP_HOURS, 24),
 };

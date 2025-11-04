@@ -33,21 +33,48 @@ export const getRecentTrades = query({
 	}),
 	handler: async (ctx, args) => {
 		try {
+			// Get current session - only show trades from active session
+			const botState = await ctx.db.query("botControl").first();
+			const sessionId = botState?.isRunning ? botState.sessionId : null;
+			
+			if (!sessionId) {
+				// No active session - return empty
+				return {
+					trades: [],
+					isDone: true,
+					continueCursor: undefined,
+				};
+			}
+			
 			const limit = Math.min(args.limit ?? 50, 200); // Cap at 200 per Convex conventions
 			const coin = args.coin;
 			
-			const queryBuilder = coin
-				? ctx.db
-						.query("trades")
-						.withIndex("by_coin_ts", (q) => q.eq("coin", coin))
-				: ctx.db.query("trades").withIndex("by_ts");
-
-			const result = await queryBuilder
-				.order("desc")
-				.paginate({ numItems: limit, cursor: args.cursor ?? null });
+			// Filter by sessionId first, then by coin if specified
+			let allTrades;
+			if (coin) {
+				allTrades = await ctx.db
+					.query("trades")
+					.withIndex("by_coin_ts", (q) => q.eq("coin", coin))
+					.order("desc")
+					.collect();
+			} else {
+				allTrades = await ctx.db
+					.query("trades")
+					.withIndex("by_session", (q) => q.eq("sessionId", sessionId))
+					.order("desc")
+					.collect();
+			}
+			
+			// Filter by sessionId
+			const filteredTrades = allTrades.filter(t => t.sessionId === sessionId);
+			
+			// Paginate manually
+			const cursor = args.cursor ? Number.parseInt(args.cursor, 10) : 0;
+			const page = filteredTrades.slice(cursor, cursor + limit);
+			const isDone = cursor + limit >= filteredTrades.length;
 
 			return {
-				trades: result.page.map((trade) => ({
+				trades: page.map((trade) => ({
 					_id: trade._id,
 					ts: trade.ts,
 					coin: trade.coin,
@@ -65,8 +92,8 @@ export const getRecentTrades = query({
 					equityAfter: trade.equityAfter,
 					openRiskAfter: trade.openRiskAfter,
 				})),
-				isDone: result.isDone,
-				continueCursor: result.continueCursor,
+				isDone,
+				continueCursor: isDone ? undefined : String(cursor + limit),
 			};
 		} catch (error) {
 			const message =

@@ -9,31 +9,37 @@ export const getPerformanceMetrics = query({
 		sinceTs: v.optional(v.number()),
 	},
 	handler: async (ctx, args) => {
+		// Get current session - only analyze trades from active session
+		const botState = await ctx.db.query("botControl").first();
+		const sessionId = botState?.isRunning ? botState.sessionId : null;
+		
+		if (!sessionId) {
+			// No active session - return empty metrics
+			return {
+				totalTrades: 0,
+				wins: 0,
+				losses: 0,
+				winRate: 0,
+				totalRealizedPnl: 0,
+				currentEquity: 0,
+				currentBalance: 0,
+				currentOpenRisk: 0,
+			};
+		}
+		
 		const sinceTs = args.sinceTs ?? Date.now() - 7 * 24 * 60 * 60 * 1000; // Default 7 days
 
-		// Fetch all trades since the timestamp
-		const trades: Array<{
-			realizedPnl: number;
-			side: "buy" | "sell";
-		}> = [];
-		let cursor: string | null = null;
-		let isDone = false;
+		// Fetch all trades since the timestamp filtered by sessionId
+		const allTrades = await ctx.db
+			.query("trades")
+			.withIndex("by_session", (q) => q.eq("sessionId", sessionId))
+			.filter((q) => q.gte(q.field("ts"), sinceTs))
+			.collect();
 
-		while (!isDone) {
-			const result = await ctx.db
-				.query("trades")
-				.withIndex("by_ts", (q) => q.gte("ts", sinceTs))
-				.order("desc")
-				.paginate({ numItems: 200, cursor: cursor ?? null });
-
-			trades.push(...result.page.map((t) => ({
-				realizedPnl: t.realizedPnl ?? 0,
-				side: t.side,
-			})));
-
-			cursor = result.continueCursor ?? null;
-			isDone = result.isDone;
-		}
+		const trades = allTrades.map((t) => ({
+			realizedPnl: t.realizedPnl ?? 0,
+			side: t.side,
+		}));
 
 		// Calculate metrics
 		const totalTrades = trades.length;

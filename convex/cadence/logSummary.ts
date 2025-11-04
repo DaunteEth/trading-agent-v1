@@ -14,8 +14,21 @@ export const logCadenceSummary = mutation({
       queueLength: v.optional(v.number()),
       dropsLastSecond: v.optional(v.number()),
     }),
+    sessionId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    await ctx.db.insert("cadenceSummaries", args);
+    // Auto-attach sessionId if not provided and bot is running
+    let sessionId = args.sessionId;
+    if (!sessionId) {
+      const botState = await ctx.db.query("botControl").first();
+      if (botState?.isRunning) {
+        sessionId = botState.sessionId;
+      }
+    }
+    
+    await ctx.db.insert("cadenceSummaries", {
+      ...args,
+      sessionId,
+    });
   },
 });

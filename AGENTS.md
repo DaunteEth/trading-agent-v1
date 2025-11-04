@@ -39,6 +39,18 @@ This document explains how our Hyperliquid paper-trading bot uses the OpenAI Age
      - `apply_strategy_adjustment` - Modify strategy parameters per-coin (minRiskReward, volatilityFloor, supportPercentile, resistancePercentile, momentum thresholds)
    - **Safety:** Requires >= 10 trades before making adjustments, only applies when HIGH confidence and expected improvement > 10%, logs all changes to `strategyParams` table
    - **Integration:** Trading agent automatically uses latest adaptive params via `adaptiveStrategy.getAdaptiveParameters()` in every `computeStrategySnapshot` call
+9. **Strategy Chat Assistant** (`convex/chat/sendMessage.ts`)  
+   Interactive GPT-4.1 agent accessible via UI floating chat button for real-time strategy consultation and parameter modification.
+   - **Access**: Click the chat button in bottom-right corner of UI to open the assistant panel
+   - **Capabilities**: Natural language interaction for strategy analysis, performance review, and configuration changes
+   - **Tools Available:**
+     - `get_current_strategy` - Retrieves base configuration and per-coin adaptive parameters
+     - `get_performance_summary` - Analyzes recent trading performance across all pairs with gate blocking diagnostics
+     - `get_coin_performance` - Detailed metrics for a specific coin including win rate, realized P&L, and current adaptive params
+     - `adjust_strategy_params` - Modifies strategy parameters for specific coins or globally (volatilityFloor, minRiskReward, supportPercentile, resistancePercentile)
+   - **UI Features**: Markdown rendering for formatted responses (tables, lists, code blocks), typing indicators, session persistence via localStorage, message history
+   - **Architecture**: Runs in Convex `action` with `"use node"` directive, stores messages in `chatMessages` table, uses OpenAI Agents SDK with runtime tool imports
+   - **Usage Examples**: "Show me current strategy for BTC", "Why aren't trades executing?", "Analyze performance for ETH", "Lower volatility floor to 0.00025"
 
 ## Agent Loop Overview
 1. The market data service buffers trades/BBO and surfaces backpressure metrics. Heartbeats and reconnect backoff keep the feed healthy.
@@ -71,8 +83,8 @@ This document explains how our Hyperliquid paper-trading bot uses the OpenAI Age
 | `HYPERLIQUID_WS_URL` | Yes | WebSocket endpoint; default `wss://api.hyperliquid.xyz/ws`. |
 | `HYPERLIQUID_REST_URL` | Optional | REST endpoint for snapshot fallbacks. |
 | `HYPERLIQUID_COINS` | Optional | Comma-separated list of canonical symbols to toggle active in the ticker registry (defaults to BTC, ETH, SOL, BNB, SUI, LINK, ZEC, HYPE; BASE remains watchlisted). |
-| `HYPERLIQUID_HIGH_CADENCE_MS` | Optional | Override high cadence interval (default 1000 ms). |
-| `HYPERLIQUID_MEDIUM_CADENCE_MS` | Optional | Override medium cadence interval (default 300000 ms). |
+| `HYPERLIQUID_HIGH_CADENCE_MS` | Optional | Override high cadence interval (default 60000 ms / 1 minute). |
+| `HYPERLIQUID_MEDIUM_CADENCE_MS` | Optional | Override medium cadence interval (default 300000 ms / 5 minutes). |
 | `HYPERLIQUID_ENABLE_EXECUTION` | Optional | When `true` and credentials set, enables live order placement. |
 | `HYPERLIQUID_PRIVATE_KEY`/`HYPERLIQUID_WALLET_ADDRESS` | Optional | Required for live execution (keep secure). |
 | `RISK_MAX_OPEN_RISK_FRACTION` | Optional | Upper bound on `openRisk / equity` before new BUYs are blocked (default `0.35`). |
@@ -86,10 +98,13 @@ This document explains how our Hyperliquid paper-trading bot uses the OpenAI Age
 | `STRATEGY_TARGET_TRADE_NOTIONAL` | Optional | Target USD notional value per trade (default `200`). Used for sizing guidance; actual lot size respects minimum notional and per-symbol unit caps. |
 | `STRATEGY_MIN_SAMPLES` | Optional | Minimum price samples required before compute_signal will emit a BUY/SELL (default `120`). |
 | `STRATEGY_SR_LOOKBACK_SAMPLES` | Optional | Trade history sample cap for support/resistance quantiles (default `240`). |
-| `STRATEGY_SUPPORT_PERCENTILE` | Optional | Quantile (0–0.5) used to derive local support levels for stop placement (default `0.20`, was `0.15`). Raised to provide tighter stops. |
-| `STRATEGY_RESISTANCE_PERCENTILE` | Optional | Quantile (0.5–1) used to derive resistance for target placement (default `0.80`, was `0.85`). Lowered to provide more achievable targets. |
-| `STRATEGY_MIN_RISK_REWARD` | Optional | Minimum risk/reward ratio required before a BUY is allowed (default `2`). This value is used consistently across strategy calculations, agent instructions, and execution validation. |
+| `STRATEGY_SUPPORT_PERCENTILE` | Optional | Quantile (0–0.5) used to derive local support levels for stop placement (default `0.15`). Lower values provide tighter stops. |
+| `STRATEGY_RESISTANCE_PERCENTILE` | Optional | Quantile (0.5–1) used to derive resistance for target placement (default `0.85`). Higher values provide more ambitious targets. |
+| `STRATEGY_MIN_RISK_REWARD` | Optional | Minimum risk/reward ratio required before a BUY is allowed (default `1.5`). This value is used consistently across strategy calculations, agent instructions, and execution validation. |
 | `STRATEGY_MIN_RISK_DISTANCE_PCT` | Optional | Minimum stop distance expressed as a percentage of price (default `0.0015`, was `0.0005`). Increased to prevent stops from being hit by normal volatility. |
+| `STRATEGY_COOLDOWN_HIGH_MS` | Optional | Cooldown period after trades on high cadence (default `45000` ms / 45s). Prevents rapid flip-flopping between BUY/SELL signals. Set to ~0.75x of high cadence interval. |
+| `STRATEGY_COOLDOWN_MEDIUM_MS` | Optional | Cooldown period after trades on medium cadence (default `240000` ms / 240s). Prevents emotional trading on medium-term signals. Set to ~0.8x of medium cadence interval. |
+| `STRATEGY_STALE_THRESHOLD_MS` | Optional | Maximum age of market quotes before considered stale (default `15000` ms / 15s). Increased from 5s to handle WebSocket queue processing delays. If quote is older, agent returns "HOLD (stale data)". |
 
 ## Development Notes
 - Run `pnpm dev:bot` (planned) to start the runner with live WS data; ensure unit tests (`pnpm exec vitest run`) pass before enabling live execution.

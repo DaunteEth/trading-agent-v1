@@ -29,7 +29,7 @@ export function createMarketDataService(
 	client.on("quote", (quote) => {
 		marketState.updateQuote(quote);
 		// Update mark prices for positions when quotes arrive
-		updateMarkPricesFromQuotes();
+		void updateMarkPricesFromQuotes(); // Fire and forget - don't block market data updates
 	});
 	client.on("trades", (payload) => {
 		const trades = Array.isArray(payload)

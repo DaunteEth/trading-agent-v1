@@ -33,11 +33,25 @@ export class AdaptiveStrategy {
 	private readonly lookbackHours = 24;
 
 	/**
-	 * Get adaptive parameters for a coin based on recent performance.
-	 * Returns adjusted parameters if sufficient data exists, otherwise returns defaults.
+	 * Get adaptive parameters for a coin.
+	 * First checks if params exist in strategyParams table (from AI or manual adjustments),
+	 * otherwise computes from recent performance.
 	 */
 	async getAdaptiveParameters(coin: string): Promise<AdaptiveParameters> {
 		try {
+			// First, check if there are stored adaptive params (from AI chat or manual adjustments)
+			const storedParams = await this.convex.query(
+				api.strategyParams.getLatestParams.getLatestParams,
+				{ coin },
+			);
+
+			if (storedParams && storedParams.params) {
+				// Use stored params if they exist
+				console.log(`[AdaptiveStrategy] Using stored params for ${coin}: volatilityFloor=${storedParams.params.volatilityFloor}`);
+				return storedParams.params;
+			}
+
+			// Otherwise, compute from performance
 			const performance = await this.convex.query(
 				api.market.getHistoricalPerformance.getHistoricalPerformance,
 				{

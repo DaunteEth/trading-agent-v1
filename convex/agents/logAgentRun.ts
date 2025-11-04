@@ -15,10 +15,23 @@ export const logAgentRun = mutation({
 				payload: v.optional(v.string()),
 			}),
 		),
+		sessionId: v.optional(v.string()),
 	},
 	returns: v.null(),
 	handler: async (ctx, args) => {
-		await ctx.db.insert("agentRuns", args);
+		// Auto-attach sessionId if not provided and bot is running
+		let sessionId = args.sessionId;
+		if (!sessionId) {
+			const botState = await ctx.db.query("botControl").first();
+			if (botState?.isRunning) {
+				sessionId = botState.sessionId;
+			}
+		}
+		
+		await ctx.db.insert("agentRuns", {
+			...args,
+			sessionId,
+		});
 		return null;
 	},
 });

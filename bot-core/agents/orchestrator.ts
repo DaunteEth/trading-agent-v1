@@ -6,11 +6,14 @@ import { marketState } from "../market-data";
 import { computeStrategySnapshot } from "../strategy/tools";
 import { adaptiveStrategy } from "../analysis/adaptive-strategy";
 import type { StrategySnapshot } from "../lib/types";
+import { rulesEngine } from "../rules/engine";
 import {
 	ensurePortfolioHydrated,
 	getPortfolioState,
 	executePaperTrade,
 } from "../execution/executor";
+import { getBotConfigFeatures } from "../lib/bot-config";
+import { RISK_LIMITS } from "../lib/config";
 
 const convex = getConvexClient();
 
@@ -56,7 +59,11 @@ Output Format:
 
 				const now = Date.now();
 				const quoteAge = now - quote.updatedAt;
-				const isStale = quoteAge > 5000;
+				// Check if stale data checking is enabled
+				const features = await getBotConfigFeatures();
+				const STALE_THRESHOLD_MS = 15000;
+				// Only check staleness if feature is enabled
+				const isStale = features.staleDataEnabled && quoteAge > STALE_THRESHOLD_MS;
 
 				return {
 					...quote,
@@ -82,11 +89,13 @@ Output Format:
 					equity > 0 ? (portfolio.openRisk ?? 0) / equity : null;
 
 				const adaptiveParams = await adaptiveStrategy.getAdaptiveParameters(coin);
+				// Cooldown is handled at execution level, not here
+				const cooldownUntil = null;
 
 				const snapshot = computeStrategySnapshot({
 					priceHistory: prices,
 					timestamps,
-					cooldownUntil: null,
+					cooldownUntil,
 					positionSize,
 					minPositionStep: 0.01,
 					openRiskFraction,
@@ -202,32 +211,16 @@ Output Format:
 				const newOpenRisk = side === "buy" ? openRisk + notional : openRisk - notional;
 				const newOpenRiskFraction = equity > 0 ? newOpenRisk / equity : 1;
 
-				const issues: string[] = [];
-			const snapshotTyped = JSON.parse(snapshot) as StrategySnapshot;
+				const warnings: string[] = [];
+				const blockingIssues: string[] = [];
+				const snapshotTyped = JSON.parse(snapshot) as StrategySnapshot;
 
-				// Check open risk limit
-				if (side === "buy" && snapshotTyped.openRiskGate) {
-					issues.push(
-						`Open risk gate active: ${(openRiskFraction * 100).toFixed(2)}% >= threshold`,
-					);
-				}
+				// NOTE: Hard safety limit (>40%) is enforced by executor.ts only
+				// This tool provides advisory warnings only - executor is final gate
 
-				if (side === "buy" && newOpenRiskFraction > 0.35) {
-					issues.push(
-						`Post-trade open risk would exceed 35%: ${(newOpenRiskFraction * 100).toFixed(2)}%`,
-					);
-				}
-
-				// Check risk/reward ratio
-				if (snapshotTyped.riskRewardGate && side === "buy") {
-					issues.push(
-						`Risk/reward ratio below threshold: ${snapshotTyped.riskRewardRatio?.toFixed(2) ?? "N/A"}`,
-					);
-				}
-
-				// Check signal validity
+				// Check signal validity - signal mismatch is a hard block
 				if (snapshotTyped.signal === "HOLD") {
-					issues.push("Deterministic signal is HOLD");
+					blockingIssues.push("Deterministic signal is HOLD");
 				}
 
 				if (
@@ -235,7 +228,7 @@ Output Format:
 					snapshotTyped.signal !== "BUY" &&
 					snapshotTyped.signal !== "HOLD"
 				) {
-					issues.push(`Signal mismatch: ${snapshotTyped.signal} != BUY`);
+					blockingIssues.push(`Signal mismatch: ${snapshotTyped.signal} != BUY`);
 				}
 
 				if (
@@ -243,12 +236,41 @@ Output Format:
 					snapshotTyped.signal !== "SELL" &&
 					snapshotTyped.signal !== "HOLD"
 				) {
-					issues.push(`Signal mismatch: ${snapshotTyped.signal} != SELL`);
+					blockingIssues.push(`Signal mismatch: ${snapshotTyped.signal} != SELL`);
 				}
 
+				// Advisory warnings (gates) - these are warnings, not blocks
+				// Approve trade if signal matches, even with gates active
+				if (side === "buy" && snapshotTyped.openRiskGate) {
+					warnings.push(
+						`Open risk gate active: ${(openRiskFraction * 100).toFixed(2)}% >= threshold (advisory - consider in rationale)`,
+					);
+				}
+
+				if (side === "buy" && newOpenRiskFraction > RISK_LIMITS.ADVISORY_THRESHOLD && newOpenRiskFraction <= RISK_LIMITS.HARD_SAFETY_LIMIT) {
+					warnings.push(
+						`Post-trade open risk would exceed ${(RISK_LIMITS.ADVISORY_THRESHOLD * 100).toFixed(0)}% threshold: ${(newOpenRiskFraction * 100).toFixed(2)}% (advisory - consider in rationale)`,
+					);
+				}
+
+				// Risk/reward gate is advisory - agent can override with strong rationale
+				if (snapshotTyped.riskRewardGate && side === "buy") {
+					warnings.push(
+						`Risk/reward ratio below threshold: ${snapshotTyped.riskRewardRatio?.toFixed(2) ?? "N/A"} (advisory - can override with strong technical setup)`,
+					);
+				}
+
+				// Approve if signal matches side (even with warnings)
+				// Only reject if there are blocking issues
+				const approved = blockingIssues.length === 0 && 
+					((side === "buy" && snapshotTyped.signal === "BUY") ||
+					 (side === "sell" && snapshotTyped.signal === "SELL"));
+
 				return {
-					approved: issues.length === 0,
-					issues,
+					approved,
+					issues: [...blockingIssues, ...warnings],
+					warnings: warnings.length > 0 ? warnings : undefined,
+					blockingIssues: blockingIssues.length > 0 ? blockingIssues : undefined,
 					metrics: {
 						currentOpenRiskFraction: openRiskFraction,
 						projectedOpenRiskFraction: newOpenRiskFraction,
@@ -303,9 +325,13 @@ Output Format:
 					};
 				}
 
-				const now = Date.now();
-				const quoteAge = now - quote.updatedAt;
-				const isStale = quoteAge > 5000;
+			const now = Date.now();
+			const quoteAge = now - quote.updatedAt;
+			// Check if stale data checking is enabled
+			const features = await getBotConfigFeatures();
+			const STALE_THRESHOLD_MS = 15000;
+			// Only check staleness if feature is enabled
+			const isStale = features.staleDataEnabled && quoteAge > STALE_THRESHOLD_MS;
 
 				return {
 					...quote,
@@ -324,6 +350,19 @@ Output Format:
 				rationale: z.string().min(1),
 			}),
 			execute: async ({ coin, side, size, rationale }) => {
+				// CRITICAL: Check rule engine before executing
+				const ruleCheck = await rulesEngine.shouldBlockTrade(coin, side);
+				if (ruleCheck.blocked) {
+					console.log(
+						`[ExecutionAgent] Trade blocked by rule ${ruleCheck.rule?.ruleId}: ${ruleCheck.reason}`,
+					);
+					return {
+						success: false,
+						message: `Trade blocked by rule: ${ruleCheck.reason}`,
+						ruleId: ruleCheck.rule?.ruleId,
+					};
+				}
+
 				const quote = marketState.getQuote(coin);
 				const price = side === "buy" ? quote?.ask : quote?.bid;
 

@@ -97,7 +97,13 @@ export async function runParallelDecisionLoop(
 			toolCalls,
 			turnCount,
 		};
-	} catch (error) {
+	} catch (error: any) {
+		// Handle OpenAI API rate limits - fallback to single agent which also handles rate limits
+		if (error?.status === 429 || error?.code === 'insufficient_quota' || error?.type === 'insufficient_quota') {
+			console.warn(`[ParallelWorkflow] OpenAI API quota exceeded, falling back to single agent`);
+			// Fallback to single agent which will handle the rate limit gracefully
+			return runDecisionLoop(prompt, cadence);
+		}
 		console.warn(
 			`[ParallelWorkflow] Failed, falling back to single agent:`,
 			error,

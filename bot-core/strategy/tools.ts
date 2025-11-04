@@ -1,4 +1,4 @@
-import { config } from "../lib/config";
+import { config, RISK_LIMITS } from "../lib/config";
 import type { StrategySnapshot } from "../lib/types";
 import { validateTimestampOrder } from "../lib/timestamp-utils";
 import type { AdaptiveParameters } from "../analysis/adaptive-strategy";
@@ -172,7 +172,7 @@ export function computeStrategySnapshot(input: SignalInput): StrategySnapshot {
 		riskRewardRatio !== null && riskRewardRatio >= MIN_RISK_REWARD;
 	const riskLimitReached =
 		openRiskFraction !== null &&
-		openRiskFraction >= config.risk.maxOpenRiskFraction - 1e-4;
+		openRiskFraction >= RISK_LIMITS.ADVISORY_THRESHOLD - 1e-4;
 	let riskRewardGate = false;
 	let openRiskGate = false;
 	const buyMomentumSatisfied =
@@ -185,21 +185,16 @@ export function computeStrategySnapshot(input: SignalInput): StrategySnapshot {
 		momentumLong <= -MOMENTUM_LONG_CONFIRMATION;
 	let momentumGate = false;
 
-	if (!cooldownActive && withinVolatilityRange && sufficientHistory) {
-		if (
-			!hasPosition &&
-			momentumShort >= MOMENTUM_BUY_THRESHOLD &&
-			momentumLong >= MOMENTUM_LONG_CONFIRMATION
-		) {
+	// ADVISORY MODE: Suggest signal based on momentum DIRECTION (not thresholds)
+	// AI receives suggestion + full context and makes final decision
+	// CRITICAL: Only block signal generation if cooldown is ACTUALLY active
+	// If cooldown is disabled, cooldownActive will be false, so signals can generate
+	if (!cooldownActive) {
+		if (!hasPosition && momentumShort > 0 && momentumLong > 0) {
+			// Positive momentum (even if weak) → suggest BUY
 			signal = "BUY";
-			const momentumStrength = Math.min(
-				1,
-				Math.max(
-					0,
-					(momentumShort - MOMENTUM_BUY_THRESHOLD) /
-						MOMENTUM_BUY_THRESHOLD,
-				),
-			);
+			// Confidence based on momentum strength
+			const momentumStrength = Math.min(1, Math.abs(momentumShort) / 0.001); // Scale to 0.1%
 			const blended =
 				momentumStrength *
 				Math.max(volatilityStrength, 0.05) *
@@ -208,19 +203,13 @@ export function computeStrategySnapshot(input: SignalInput): StrategySnapshot {
 			confidence = Math.round(100 * rawConfidence);
 		} else if (
 			hasPosition &&
-			momentumShort <= MOMENTUM_SELL_THRESHOLD &&
-			momentumLong <= -MOMENTUM_LONG_CONFIRMATION
+			momentumShort < 0 &&
+			momentumLong < 0
 		) {
+			// Negative momentum → suggest SELL
 			signal = "SELL";
 			const absShort = Math.abs(momentumShort);
-			const momentumStrength = Math.min(
-				1,
-				Math.max(
-					0,
-					(absShort - Math.abs(MOMENTUM_SELL_THRESHOLD)) /
-						Math.abs(MOMENTUM_SELL_THRESHOLD),
-				),
-			);
+			const momentumStrength = Math.min(1, absShort / 0.001); // Scale to 0.1%
 			const inventoryStrength = Math.min(1, Math.max(positionWeight, 0.1));
 			const blended =
 				momentumStrength *
@@ -230,13 +219,19 @@ export function computeStrategySnapshot(input: SignalInput): StrategySnapshot {
 			rawConfidence = Math.min(1, Math.sqrt(blended));
 			confidence = Math.round(100 * rawConfidence);
 		}
-	}
-	if (signal === "BUY" && !riskRewardSatisfied) {
+	} else {
+		// Cooldown is active - force HOLD signal
+		// This only happens when cooldownEnabled=true AND recent trade occurred
 		signal = "HOLD";
+		confidence = 0;
+		rawConfidence = 0;
+	}
+	// ADVISORY: Set gate flags but don't override signal
+	// AI will see these warnings and make informed decision
+	if (!riskRewardSatisfied) {
 		riskRewardGate = true;
 	}
-	if (signal === "BUY" && riskLimitReached) {
-		signal = "HOLD";
+	if (riskLimitReached) {
 		openRiskGate = true;
 	}
 	if (signal === "HOLD" && !cooldownActive) {
@@ -312,6 +307,7 @@ export function computeStrategySnapshot(input: SignalInput): StrategySnapshot {
 		momentumGate,
 		momentumShortThreshold,
 		momentumLongThreshold,
+		adaptiveParams,
 	};
 }
 

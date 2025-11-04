@@ -55,6 +55,8 @@ export class LiveRunner {
 	private readonly cadenceTimers = new Map<CadenceLabel, NodeJS.Timeout>();
 	private readonly cadenceLocks = new Set<CadenceLabel>();
 	private marketDataClient: MarketDataClient | null = null;
+	private botControlCheckInterval: NodeJS.Timeout | null = null;
+	private shouldStop = false;
 	private executor: HyperliquidExecutor | null = null;
 	private stopLossMonitor = getStopLossMonitor();
 	private lastDecisionAt: Record<CadenceLabel, number> = {
@@ -108,6 +110,9 @@ export class LiveRunner {
 	start() {
 		if (this.cadenceTimers.size > 0) return;
 
+		// Start bot control state monitoring
+		this.startBotControlMonitoring();
+
 		const drainConfig = this.resolveDrainConfig();
 		this.cadenceStats = {
 			high: { decisions: 0, holds: 0 },
@@ -123,6 +128,13 @@ export class LiveRunner {
 				"[runner] No active tickers available at start; decision loops will idle until tickers are enabled.",
 			);
 		}
+		
+		console.log(`[runner] Creating market data service with optimized drain config:`, {
+			intervalMs: drainConfig.drain?.intervalMs ?? 50,
+			batchSize: drainConfig.drain?.batchSize ?? 500,
+			maxQueueLength: drainConfig.drain?.maxQueueLength ?? 10000,
+		});
+		
 		this.marketDataClient = createMarketDataService(initialSymbols, drainConfig);
 
 		// Listen for backpressure events
@@ -143,10 +155,11 @@ export class LiveRunner {
 		}
 
 		// Wait for initial market data before starting decision loop
-		// This prevents decisions from firing before WebSocket data arrives
-		const warmupMs = 3000;
+		// Historical data has already been loaded in main.ts, so this is just
+		// a brief wait for WebSocket connection to establish and first quotes to arrive
+		const warmupMs = 2000; // Reduced from 3000ms since historical data is pre-loaded
 		console.log(
-			`Warming up market data feed for ${warmupMs}ms before first decision...`,
+			`Waiting ${warmupMs}ms for WebSocket connection before first decision...`,
 		);
 
 		setTimeout(() => {
@@ -181,6 +194,13 @@ export class LiveRunner {
 	}
 
 	stop() {
+		this.shouldStop = true;
+		
+		if (this.botControlCheckInterval) {
+			clearInterval(this.botControlCheckInterval);
+			this.botControlCheckInterval = null;
+		}
+		
 		for (const timer of this.cadenceTimers.values()) {
 			clearInterval(timer);
 		}
@@ -199,27 +219,27 @@ export class LiveRunner {
 		);
 	}
 
-	private resolveDrainConfig(): Parameters<
+	private resolveDrainConfig(): NonNullable<Parameters<
 		typeof createMarketDataService
-	>[1] {
+	>[1]> {
 		const overrides = this.drainOverrides ?? {};
 		const safeHighInterval =
 			this.cadenceIntervals.high && this.cadenceIntervals.high > 0
 				? this.cadenceIntervals.high
 				: this.decisionIntervalMs;
+		
+		// OPTIMIZATION: With 60s cadence + multi-timeframe processing, we need larger queues
 		const baseDrainInterval =
 			overrides.intervalMs ??
-			Math.max(10, Math.floor(safeHighInterval / 3));
+			Math.max(50, Math.floor(safeHighInterval / 20)); // Slower drain for 60s cadence
+		
 		const batchSize =
 			overrides.batchSize ??
-			(safeHighInterval <= 500
-				? 250
-				: safeHighInterval <= 1_000
-					? 150
-					: 100);
+			(safeHighInterval >= 60_000 ? 500 : 250); // Larger batches for minute cadence
+		
 		const maxQueueLength =
 			overrides.maxQueueLength ??
-			(safeHighInterval <= 500 ? 3_000 : 1_500);
+			(safeHighInterval >= 60_000 ? 10_000 : 3_000); // Much larger queue for minute cadence
 
 		return {
 			drain: {
@@ -231,6 +251,25 @@ export class LiveRunner {
 	}
 
 	private async tick(cadence: CadenceLabel) {
+		// Check if bot should stop
+		if (this.shouldStop) {
+			console.log(`[${cadence}] Bot stop requested, skipping tick`);
+			return;
+		}
+
+		// Check if bot is allowed to run (UI control)
+		try {
+			const client = getConvexClient();
+			const botState = await client.query(api.botControl.state.getBotControlState, {});
+			if (!botState?.isRunning) {
+				// Silently skip - bot is paused by UI
+				return;
+			}
+		} catch (error) {
+			console.error(`[${cadence}] Failed to check bot control state, skipping tick:`, error);
+			return;
+		}
+
 		await ensurePortfolioHydrated();
 		const interval = this.cadenceIntervals[cadence];
 		if (!interval || interval <= 0) return;
@@ -293,31 +332,46 @@ export class LiveRunner {
 								},
 							);
 							
-							if (performance.totalTrades >= 5) {
-								const params = await adaptiveStrategy.getAdaptiveParameters(ticker.resolvedSymbol);
-								const regime = await adaptiveStrategy.detectRegime(ticker.resolvedSymbol);
-								
-								await adaptiveStrategy.storeAdaptiveParameters(
-									ticker.resolvedSymbol,
-									params,
-									{
-										winRate: performance.winRate,
-										avgPnl: performance.avgTradePnl,
-										trades: performance.totalTrades,
-										lookbackHours: performance.lookbackHours,
-									},
-									regime ?? undefined,
-								);
-							}
+							// Store adaptive params even with 0 trades (initializes base config)
+							// This allows strategyParams table to be populated from the start
+							const params = await adaptiveStrategy.getAdaptiveParameters(ticker.resolvedSymbol);
+							const regime = await adaptiveStrategy.detectRegime(ticker.resolvedSymbol);
+							
+							await adaptiveStrategy.storeAdaptiveParameters(
+								ticker.resolvedSymbol,
+								params,
+								{
+									winRate: performance.winRate,
+									avgPnl: performance.avgTradePnl,
+									trades: performance.totalTrades,
+									lookbackHours: performance.lookbackHours,
+								},
+								regime ?? undefined,
+							);
 						} catch (error) {
 							console.warn(`Failed to update adaptive parameters for ${ticker.symbol}:`, error);
 						}
 					}
-				} catch (error) {
+				} catch (error: any) {
+					// Handle OpenAI API rate limits gracefully
+					if (error?.status === 429 || error?.code === 'insufficient_quota' || error?.type === 'insufficient_quota') {
+						console.error(
+							`[${cadence}] OpenAI API quota exceeded for ${ticker.symbol} (${wireSymbol}) - skipping this decision loop`,
+						);
+						// Log a HOLD decision so UI shows something
+						await this.logAgentRun(ticker, {
+							decision: null,
+							finalOutput: `Signal: HOLD (OpenAI API quota exceeded - check billing)`,
+							toolCalls: [],
+							turnCount: undefined,
+							runLatencyMs: 0,
+						}, cadence);
+					} else {
 					console.error(
 						`[${cadence}] Decision loop error for ${ticker.symbol} (${wireSymbol})`,
 						error,
 					);
+					}
 				}
 			}
 		} finally {
@@ -534,6 +588,37 @@ export class LiveRunner {
 		if (newlyActivated.length > 0 || newlyDeactivated.length > 0) {
 			this.updateGlobalDiagnostics();
 		}
+	}
+
+	/**
+	 * Monitor Convex botControl state and pause/resume decision-making
+	 * Bot process stays alive but respects UI start/stop commands
+	 */
+	private startBotControlMonitoring() {
+		const client = getConvexClient();
+		let lastIsRunning: boolean | null = null;
+		
+		// Check every 5 seconds
+		this.botControlCheckInterval = setInterval(async () => {
+			try {
+			const state = await client.query(api.botControl.state.getBotControlState, {});
+				const currentIsRunning = state?.isRunning ?? false;
+				
+				// Log state changes for debugging
+				if (lastIsRunning !== null && lastIsRunning !== currentIsRunning) {
+					console.log(`[BotControl] State changed: ${lastIsRunning ? 'RUNNING' : 'PAUSED'} → ${currentIsRunning ? 'RUNNING' : 'PAUSED'} (Session: ${state?.sessionId ?? 'unknown'})`);
+				}
+				lastIsRunning = currentIsRunning;
+			
+			// DO NOT exit process - just pause decision-making
+			// Bot stays alive, ready to resume when UI clicks Start again
+				// The tick() method already checks isRunning before executing decisions
+			} catch (error) {
+				console.error("[BotControl] Failed to check bot control state:", error);
+			}
+		}, 5000);
+		
+		console.log("[BotControl] Monitoring started - bot will respect UI start/stop commands");
 	}
 
 	private updateGlobalDiagnostics() {

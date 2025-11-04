@@ -1,29 +1,24 @@
-import { v } from "convex/values";
 import { query } from "../_generated/server";
 
 /**
- * Get live prices for all active pairs from latest bot state
+ * Get live prices from the most recent botState
+ * This is a lightweight query for UI display
  */
 export const getLivePrices = query({
-	args: {},
-	returns: v.record(
-		v.string(),
-		v.object({
-			lastPrice: v.number(),
-			timestamp: v.number(),
-		}),
-	),
 	handler: async (ctx) => {
-		// Get latest bot state which has markPrices
-		const latest = await ctx.db.query("botState").order("desc").first();
-		if (!latest) return {};
+		const latestState = await ctx.db
+			.query("botState")
+			.withIndex("by_ts")
+			.order("desc")
+			.first();
 
-		return Object.fromEntries(
-			Object.entries(latest.markPrices).map(([coin, price]) => [
-				coin,
-				{ lastPrice: price, timestamp: latest.ts },
-			]),
-		);
+		if (!latestState) {
+			return { prices: {}, timestamp: Date.now() };
+		}
+
+		return {
+			prices: latestState.markPrices ?? {},
+			timestamp: latestState.ts,
+		};
 	},
 });
-

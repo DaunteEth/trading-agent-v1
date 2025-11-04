@@ -10,6 +10,39 @@ export interface MarketDataEvents {
 	error: (error: Error) => void;
 	reconnect: () => void;
 	backpressure: (level: "low" | "medium" | "high") => void;
+	subscription_change: (event: SubscriptionChangeEvent) => void;
+}
+
+/**
+ * Subscription change event
+ */
+export interface SubscriptionChangeEvent {
+	type: 'subscribe' | 'unsubscribe';
+	subscription: string;
+	coin?: string;
+	timestamp: number;
+}
+
+/**
+ * Subscription metrics for monitoring
+ */
+export interface SubscriptionMetrics {
+	activeSubscriptions: Array<{
+		type: string;
+		coin?: string;
+		subscribedAt: number;
+	}>;
+	messageRates: {
+		quotes: number; // messages per second
+		trades: number;
+		total: number;
+	};
+	connectionHealth: {
+		connected: boolean;
+		lastMessageAt: number;
+		reconnectAttempts: number;
+		uptime: number; // milliseconds
+	};
 }
 
 type Subscription = {
@@ -41,7 +74,9 @@ export class MarketDataClient extends EventEmitter<MarketDataEvents> {
 	private ws: WebSocket | null = null;
 	private reconnectTimeout: NodeJS.Timeout | null = null;
 	private readonly subscriptions = new Set<string>();
+	private readonly subscriptionMetadata = new Map<string, { type: string; coin?: string; subscribedAt: number }>();
 	private isConnected = false;
+	private connectionStartTime: number | null = null;
 	private messageQueue: Array<{
 		type: "quote" | "trades";
 		data: unknown;
@@ -62,6 +97,11 @@ export class MarketDataClient extends EventEmitter<MarketDataEvents> {
 	private readonly reconnectBaseDelayMs: number;
 	private readonly reconnectMaxDelayMs: number;
 	private readonly reconnectJitterPct: number;
+	// Message rate tracking
+	private quoteCount = 0;
+	private tradeCount = 0;
+	private lastRateResetMs = Date.now();
+	private messageRateIntervalMs = 1000; // 1 second window
 
 	constructor(
 		private readonly url: string = config.hyperliquidWsUrl,
@@ -87,6 +127,7 @@ export class MarketDataClient extends EventEmitter<MarketDataEvents> {
 		this.ws.on("open", () => {
 			this.isConnected = true;
 			this.reconnectAttempts = 0;
+			this.connectionStartTime = Date.now();
 			this.lastMessageAt = Date.now();
 			this.flushSubscriptions();
 			this.startHeartbeat();
@@ -116,6 +157,23 @@ export class MarketDataClient extends EventEmitter<MarketDataEvents> {
 	private subscribe(subscription: Subscription) {
 		const key = JSON.stringify(subscription);
 		this.subscriptions.add(key);
+		
+		// Track metadata
+		const timestamp = Date.now();
+		this.subscriptionMetadata.set(key, {
+			type: subscription.type,
+			coin: subscription.coin,
+			subscribedAt: timestamp,
+		});
+		
+		// Emit subscription change event
+		this.emit('subscription_change', {
+			type: 'subscribe',
+			subscription: key,
+			coin: subscription.coin,
+			timestamp,
+		});
+		
 		if (this.isConnected) {
 			this.send({ method: "subscribe", subscription });
 		}
@@ -126,7 +184,18 @@ export class MarketDataClient extends EventEmitter<MarketDataEvents> {
 		if (!this.subscriptions.has(key)) {
 			return;
 		}
+		
 		this.subscriptions.delete(key);
+		this.subscriptionMetadata.delete(key);
+		
+		// Emit subscription change event
+		this.emit('subscription_change', {
+			type: 'unsubscribe',
+			subscription: key,
+			coin: subscription.coin,
+			timestamp: Date.now(),
+		});
+		
 		if (this.isConnected) {
 			this.send({ method: "unsubscribe", subscription });
 		}
@@ -164,6 +233,54 @@ export class MarketDataClient extends EventEmitter<MarketDataEvents> {
 		};
 	}
 
+	/**
+	 * Get list of active subscriptions
+	 */
+	getActiveSubscriptions(): Array<{
+		type: string;
+		coin?: string;
+		subscribedAt: number;
+	}> {
+		return Array.from(this.subscriptionMetadata.values());
+	}
+
+	/**
+	 * Get comprehensive subscription metrics
+	 */
+	getSubscriptionMetrics(): SubscriptionMetrics {
+		const now = Date.now();
+		
+		// Reset rate counters if needed
+		if (now - this.lastRateResetMs >= this.messageRateIntervalMs) {
+			this.quoteCount = 0;
+			this.tradeCount = 0;
+			this.lastRateResetMs = now;
+		}
+		
+		// Calculate message rates per second
+		const elapsedSeconds = (now - this.lastRateResetMs) / 1000 || 1;
+		const quoteRate = this.quoteCount / elapsedSeconds;
+		const tradeRate = this.tradeCount / elapsedSeconds;
+		const totalRate = quoteRate + tradeRate;
+		
+		return {
+			activeSubscriptions: this.getActiveSubscriptions(),
+			messageRates: {
+				quotes: quoteRate,
+				trades: tradeRate,
+				total: totalRate,
+			},
+			connectionHealth: {
+				connected: this.isConnected,
+				lastMessageAt: this.lastMessageAt,
+				reconnectAttempts: this.reconnectAttempts,
+				uptime: this.connectionStartTime 
+					? now - this.connectionStartTime 
+					: 0,
+			},
+		};
+	}
+
 	private flushSubscriptions() {
 		for (const entry of this.subscriptions) {
 			const subscription = JSON.parse(entry) as Subscription;
@@ -193,17 +310,19 @@ export class MarketDataClient extends EventEmitter<MarketDataEvents> {
 				this.emit("backpressure", "low");
 			}
 
-			// Queue message for async processing
+			// Queue message for async processing and track rates
 			if (parsed.channel === "bbo" || parsed.channel === "l2Book") {
 				this.messageQueue.push({
 					type: "quote",
 					data: parsed.data,
 				});
+				this.quoteCount++;
 			} else if (parsed.channel === "trades") {
 				this.messageQueue.push({
 					type: "trades",
 					data: parsed.data,
 				});
+				this.tradeCount++;
 			}
 
 			// Drop messages if queue exceeds max

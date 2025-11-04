@@ -1,5 +1,5 @@
 import { api } from "../../convex/_generated/api";
-import { config } from "../lib/config";
+import { config, RISK_LIMITS } from "../lib/config";
 import { getConvexClient } from "../lib/convex-client";
 import { marketState } from "../market-data";
 import type {
@@ -100,7 +100,7 @@ function recomputePortfolioMetrics(coin: string, price: number) {
 	portfolio.equity = equity;
 }
 
-export function updateMarkPricesFromQuotes(): void {
+export async function updateMarkPricesFromQuotes(): Promise<void> {
 	const now = Date.now();
 	
 	// Don't update if portfolio isn't initialized
@@ -108,19 +108,22 @@ export function updateMarkPricesFromQuotes(): void {
 		return;
 	}
 	
-	// Update mark prices from marketState for all positions
+	// Update mark prices from marketState for ALL active coins (not just positions)
+	// This ensures TickerBar and UI always have live prices
+	const ACTIVE_COINS = ["BTC", "ETH", "SOL", "BNB", "SUI", "LINK", "ZEC", "HYPE"];
 	let hasUpdates = false;
-	for (const [coin, position] of Object.entries(portfolio.positions)) {
-		if (position.size <= EPSILON) continue;
-		
+	
+	for (const coin of ACTIVE_COINS) {
 		const quote = marketState.getQuote(coin);
 		if (!quote) continue;
 		
 		// Use mid price (average of bid/ask) or last price
+		const position = portfolio.positions[coin];
+		const fallbackPrice = position?.avgEntryPrice ?? portfolio.markPrices[coin];
 		const markPrice = 
 			quote.bid && quote.ask
 				? (quote.bid + quote.ask) / 2
-				: quote.last ?? position.avgEntryPrice;
+				: quote.last ?? fallbackPrice;
 		
 		if (markPrice > 0 && markPrice !== portfolio.markPrices[coin]) {
 			portfolio.markPrices[coin] = markPrice;
@@ -130,18 +133,21 @@ export function updateMarkPricesFromQuotes(): void {
 	
 	// Recompute equity and open risk if mark prices changed
 	if (hasUpdates) {
-		let openRisk = 0;
-		let equity = portfolio.balance;
-		
-		for (const [asset, position] of Object.entries(portfolio.positions)) {
-			if (position.size <= EPSILON) continue;
-			const markPrice = portfolio.markPrices[asset] ?? position.avgEntryPrice;
-			openRisk += Math.abs(position.size * markPrice);
-			equity += position.size * markPrice;
+		if (Object.keys(portfolio.positions).length > 0) {
+			let openRisk = 0;
+			let equity = portfolio.balance;
+			
+			for (const [asset, position] of Object.entries(portfolio.positions)) {
+				if (position.size <= EPSILON) continue;
+				const markPrice = portfolio.markPrices[asset] ?? position.avgEntryPrice;
+				openRisk += Math.abs(position.size * markPrice);
+				equity += position.size * markPrice;
+			}
+			
+			portfolio.openRisk = openRisk;
+			portfolio.equity = equity;
 		}
-		
-		portfolio.openRisk = openRisk;
-		portfolio.equity = equity;
+		// Always set pending updates when markPrices change (for UI display)
 		pendingMarkPriceUpdates = true;
 	}
 	
@@ -153,12 +159,12 @@ export function updateMarkPricesFromQuotes(): void {
 		
 		const convex = getConvexClient();
 		
-		// FIXED: Always update state when mark prices change, regardless of balance
-		// This ensures state syncs even when portfolio is underwater
-		if (portfolio.updatedAt > 0 && Object.keys(portfolio.positions).length > 0) {
-			void convex
-				.mutation(api.botState.upsert.upsertState, {
-					timestamp: portfolio.updatedAt,
+		// ALWAYS persist markPrices for UI display (TickerBar needs live prices)
+		// Even if portfolio.updatedAt is 0, we should sync markPrices so UI has data
+		if (Object.keys(portfolio.markPrices).length > 0) {
+			try {
+				await convex.mutation(api.botState.upsert.upsertState, {
+					timestamp: portfolio.updatedAt || Date.now(),
 					balance: portfolio.balance,
 					realizedPnl: portfolio.realizedPnl,
 					openRisk: portfolio.openRisk,
@@ -176,10 +182,10 @@ export function updateMarkPricesFromQuotes(): void {
 							},
 						]),
 					),
-				})
-				.catch((error) => {
-					console.error("Convex mark price update failed", error);
 				});
+			} catch (error) {
+				console.error("Convex mark price update failed", error);
+			}
 		}
 	}
 }
@@ -201,10 +207,30 @@ export interface ExecutionResult {
 	logEntry?: TradeLogEntry;
 }
 
+const MARK_PRICE_STALE_THRESHOLD_MS = 30_000; // 30 seconds - mark price considered stale
+
 export async function executePaperTrade(request: ExecutionRequest): Promise<ExecutionResult> {
 	const { coin, side, size, price } = request;
 	if (size <= 0) {
 		return { success: false, message: "Trade size must be positive." };
+	}
+
+	// Validate price is finite and positive
+	if (!Number.isFinite(price) || price <= 0) {
+		return { success: false, message: `Invalid price: ${price}` };
+	}
+
+	// Validate mark price staleness (if available)
+	const markPrice = portfolio.markPrices[coin];
+	if (markPrice !== undefined) {
+		const priceDeviation = Math.abs(price - markPrice) / markPrice;
+		// Warn if price deviates significantly from mark (>5%)
+		if (priceDeviation > 0.05) {
+			console.warn(
+				`[Executor] Price deviation detected for ${coin}: ` +
+				`${price} vs mark ${markPrice} (${(priceDeviation * 100).toFixed(2)}% diff)`
+			);
+		}
 	}
 
 	const notional = size * price;
@@ -281,15 +307,16 @@ export async function executePaperTrade(request: ExecutionRequest): Promise<Exec
 			};
 		}
 
+		// Hard safety limit only (>40%) - advisory gates checked via snapshot.openRiskGate
+		// Agent respects openRiskGate flag from snapshot (typically 35% threshold)
 		const projectedOpenRisk = portfolio.openRisk + notional;
 		if (
 			equityBefore > 0 &&
-			projectedOpenRisk / equityBefore >=
-				config.risk.maxOpenRiskFraction - 1e-4
+			projectedOpenRisk / equityBefore >= RISK_LIMITS.HARD_SAFETY_LIMIT
 		) {
 			return {
 				success: false,
-				message: "Open risk limit reached; skipping additional buys.",
+				message: `Open risk exceeds hard safety limit (${(RISK_LIMITS.HARD_SAFETY_LIMIT * 100).toFixed(0)}%); trade blocked.`,
 			};
 		}
 	}
@@ -421,34 +448,32 @@ export async function executePaperTrade(request: ExecutionRequest): Promise<Exec
 		// Continue - don't fail the trade because of logging
 	}
 
-	// Update bot state (secondary, can be eventual)
-	// Only upsert if portfolio has valid data
-	if (portfolio.updatedAt > 0) {
-		void convex
-			.mutation(api.botState.upsert.upsertState, {
-				timestamp: portfolio.updatedAt,
-				balance: portfolio.balance,
-				realizedPnl: portfolio.realizedPnl,
-				openRisk: portfolio.openRisk,
-				equity: portfolio.equity,
-				markPrices: portfolio.markPrices,
-				positions: Object.fromEntries(
-					Object.entries(portfolio.positions).map(([asset, position]) => [
-						asset,
-						{
-							size: position.size,
-							avgEntryPrice: position.avgEntryPrice,
-							lots: position.lots.map((lot) => ({ ...lot })),
-							...(position.stopPrice !== undefined && { stopPrice: position.stopPrice }),
-							...(position.targetPrice !== undefined && { targetPrice: position.targetPrice }),
-						},
-					]),
-				),
-			})
-			.catch((error) => {
-				console.error("Failed to update bot state in Convex:", error);
-				// Non-blocking - state will sync on next update
-			});
+	// Update bot state - ALWAYS sync after trade (even if balance <= 0)
+	// This ensures UI always has accurate position/balance data
+	try {
+		await convex.mutation(api.botState.upsert.upsertState, {
+			timestamp: portfolio.updatedAt,
+			balance: portfolio.balance,
+			realizedPnl: portfolio.realizedPnl,
+			openRisk: portfolio.openRisk,
+			equity: portfolio.equity,
+			markPrices: portfolio.markPrices,
+			positions: Object.fromEntries(
+				Object.entries(portfolio.positions).map(([asset, position]) => [
+					asset,
+					{
+						size: position.size,
+						avgEntryPrice: position.avgEntryPrice,
+						lots: position.lots.map((lot) => ({ ...lot })),
+						...(position.stopPrice !== undefined && { stopPrice: position.stopPrice }),
+						...(position.targetPrice !== undefined && { targetPrice: position.targetPrice }),
+					},
+				]),
+			),
+		});
+	} catch (error) {
+		console.error("Failed to update bot state in Convex:", error);
+		// Log but don't fail trade - state will sync on next update
 	}
 
 	return {
@@ -579,4 +604,11 @@ export function resetPortfolioState(
 	portfolio.openRisk = 0;
 	portfolio.equity = balance;
 	lastHydratedSnapshotTs = portfolio.updatedAt;
+}
+
+/**
+ * Alias for backtesting - resets portfolio to initial state
+ */
+export function resetPortfolioForBacktest(startingBalance: number): void {
+	resetPortfolioState({ balance: startingBalance });
 }

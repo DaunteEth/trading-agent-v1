@@ -1,8 +1,8 @@
 import { Container } from '@/components/layout/Container';
 import { AccountValueChart } from '@/components/charts/AccountValueChart';
+import { DashboardCard } from '@/components/dashboard/DashboardCard';
+import { PairPerformance } from '@/components/dashboard/PairPerformance';
 import { TradeDiagnostics } from '@/components/dashboard/TradeDiagnostics';
-import { MetricCard } from '@/components/dashboard/MetricCard';
-import { TickerBar } from '@/components/dashboard/TickerBar';
 import { useMetrics } from '@/hooks/useMetrics';
 import { usePositions } from '@/hooks/usePositions';
 import { useStopTargetMetrics } from '@/hooks/useStopTargetMetrics';
@@ -16,6 +16,15 @@ export function LiveDashboard() {
 	const config = useQuery(api.dashboard.getBotConfig.getBotConfig, {});
 	
 	const startingBalance = config?.paperStartingBalance ?? null;
+	
+	// Show loading state if config is still loading
+	if (config === undefined) {
+		return (
+			<Container className="py-4 space-y-3">
+				<div className="text-center text-muted-foreground">Loading configuration...</div>
+			</Container>
+		);
+	}
 
 	const metricsData = metrics.data;
 	const hasTrades = metricsData && metricsData.totalTrades > 0;
@@ -26,85 +35,115 @@ export function LiveDashboard() {
 
 	return (
 		<Container className="py-4 space-y-3">
-			{/* Horizontal ticker bar like Alpha Arena */}
-			<TickerBar />
 
-			{/* Top Stats Bar - Compact */}
-			<div className="flex items-center justify-between gap-2 text-xs border-b border-border pb-2">
-				<div>
-					<h1 className="text-2xl font-bold mb-1">Total Account Value</h1>
-					<div className="flex items-baseline gap-3">
-						<span className="text-3xl font-bold">
-							${currentEquity.toFixed(2)}
-						</span>
-						{startingBalance && (
-							<span className={`text-lg font-semibold ${pnlPercent >= 0 ? 'text-success' : 'text-error'}`}>
-								{pnlPercent >= 0 ? '+' : ''}{pnlPercent.toFixed(2)}%
-							</span>
-						)}
-					</div>
-				</div>
-				<div className="flex items-center gap-6 text-sm">
-					{startingBalance && (
-						<div>
-							<span className="text-muted-foreground">Starting: </span>
-							<span className="font-semibold">${startingBalance.toFixed(2)}</span>
-						</div>
-					)}
+			{/* Compact Stats Bar */}
+			<div className="flex items-center gap-6 text-xs border-b border-border pb-2">
+				{startingBalance && (
 					<div>
-						<span className="text-muted-foreground">Trades: </span>
-						<span className="font-semibold">{metricsData?.totalTrades ?? 0}</span>
+						<span className="text-muted-foreground">Starting: </span>
+						<span className="font-semibold">${startingBalance.toFixed(2)}</span>
 					</div>
-					{hasTrades && metricsData && (
-						<div>
-							<span className="text-muted-foreground">Win Rate: </span>
-							<span className="font-semibold">{(metricsData.winRate * 100).toFixed(1)}%</span>
-						</div>
-					)}
+				)}
+				<div>
+					
 				</div>
+				{hasTrades && metricsData && (
+					<div>
+						<span className="text-muted-foreground">Win Rate: </span>
+						<span className="font-semibold">{(metricsData.winRate * 100).toFixed(1)}%</span>
+					</div>
+				)}
+			</div>
+
+			{/* Main Metrics Grid - Alpha Arena Style - Clickable Cards */}
+			<div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+				<DashboardCard
+					title="Balance"
+					value={`$${(metricsData?.currentBalance ?? startingBalance ?? 0).toFixed(2)}`}
+					tab="live"
+					loading={metrics.loading}
+				/>
+				<DashboardCard
+					title="Equity"
+					value={`$${currentEquity.toFixed(2)}`}
+					subtitle={pnlPercent !== 0 ? `${pnlPercent >= 0 ? '+' : ''}${pnlPercent.toFixed(2)}%` : undefined}
+					isPositive={pnlPercent >= 0}
+					isNegative={pnlPercent < 0}
+					tab="live"
+					loading={metrics.loading || positions.loading}
+				/>
+				<DashboardCard
+					title="Open P&L"
+					value={`$${((metricsData?.currentEquity ?? 0) - (metricsData?.currentBalance ?? startingBalance ?? 0)).toFixed(2)}`}
+					isPositive={((metricsData?.currentEquity ?? 0) - (metricsData?.currentBalance ?? startingBalance ?? 0)) >= 0}
+					isNegative={((metricsData?.currentEquity ?? 0) - (metricsData?.currentBalance ?? startingBalance ?? 0)) < 0}
+					tab="trades"
+					loading={metrics.loading}
+				/>
+				<DashboardCard
+					title="Total Trades"
+					value={metricsData?.totalTrades ?? 0}
+					subtitle={hasTrades ? `${(metricsData.winRate * 100).toFixed(1)}% win rate` : undefined}
+					tab="trades"
+					loading={metrics.loading}
+				/>
 			</div>
 
 			{/* Stop/Target Metrics - Compact grid */}
 			{stopTargetMetrics.data && stopTargetMetrics.data.totalExits > stopTargetMetrics.data.partialExits && (
 				<div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-					<MetricCard
-						label="Stop Hit Rate"
+					<DashboardCard
+						title="Stop Hit Rate"
 						value={stopTargetMetrics.data.stopHitRate 
 							? `${(stopTargetMetrics.data.stopHitRate * 100).toFixed(1)}%` 
 							: '-'}
 						isNegative={stopTargetMetrics.data.stopHitRate > 0.5}
+						tab="trades"
 						loading={stopTargetMetrics.loading}
 					/>
-					<MetricCard
-						label="Target Hit Rate"
+					<DashboardCard
+						title="Target Hit Rate"
 						value={stopTargetMetrics.data.targetHitRate 
 							? `${(stopTargetMetrics.data.targetHitRate * 100).toFixed(1)}%` 
 							: '-'}
 						isPositive={stopTargetMetrics.data.targetHitRate > 0.3}
+						tab="trades"
 						loading={stopTargetMetrics.loading}
 					/>
-					<MetricCard
-						label="Avg Realized R:R"
+					<DashboardCard
+						title="Realized R:R"
 						value={stopTargetMetrics.data.avgRealizedRR 
 							? stopTargetMetrics.data.avgRealizedRR.toFixed(2) 
 							: '-'}
 						isPositive={stopTargetMetrics.data.avgRealizedRR > 0}
 						isNegative={stopTargetMetrics.data.avgRealizedRR < 0}
+						tab="trades"
 						loading={stopTargetMetrics.loading}
 					/>
-					<MetricCard
-						label="Complete Exits"
+					<DashboardCard
+						title="Complete Exits"
 						value={stopTargetMetrics.data.totalExits - stopTargetMetrics.data.partialExits}
+						tab="trades"
 						loading={stopTargetMetrics.loading}
 					/>
 				</div>
 			)}
 
-			{/* Main Chart - Full width, minimal padding */}
+			{/* Chart */}
 			<AccountValueChart />
 
-			{/* Trade Diagnostics - Only show when no trades */}
-			{!hasTrades && <TradeDiagnostics />}
+			{/* Bottom Grid - Pair Performance and Diagnostics */}
+			<div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+				<div className="space-y-2">
+					<h2 className="text-sm font-semibold text-muted-foreground">Pair Performance</h2>
+					<div className="border border-border rounded p-2">
+						<PairPerformance />
+					</div>
+				</div>
+				<div className="space-y-2">
+					<TradeDiagnostics />
+				</div>
+			</div>
 		</Container>
 	);
 }

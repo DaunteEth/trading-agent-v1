@@ -9,6 +9,15 @@ export const getRecentSummaries = query({
     sinceTs: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
+    // Get current session - only show summaries from active session
+    const botState = await ctx.db.query("botControl").first();
+    const sessionId = botState?.isRunning ? botState.sessionId : null;
+    
+    if (!sessionId) {
+      // No active session - return empty
+      return [];
+    }
+    
     const limit = args.limit ?? 100;
     const sinceTs = args.sinceTs ?? Date.now() - 60 * 60 * 1000;
 
@@ -29,6 +38,10 @@ export const getRecentSummaries = query({
       q.gte(q.field("timestamp"), sinceTs),
     );
 
-    return await queryBuilder.take(limit);
+    // Collect and filter by sessionId
+    const summaries = await queryBuilder.collect();
+    const filtered = summaries.filter(s => s.sessionId === sessionId);
+    
+    return filtered.slice(0, limit);
   },
 });

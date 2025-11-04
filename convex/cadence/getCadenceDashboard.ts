@@ -7,15 +7,31 @@ export const getCadenceDashboard = query({
     lookbackMs: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
+    // Get current session - only show cadence summaries from active session
+    const botState = await ctx.db.query("botControl").first();
+    const sessionId = botState?.isRunning ? botState.sessionId : null;
+    
     const lookback = args.lookbackMs ?? 60 * 60 * 1000;
     const since = Date.now() - lookback;
 
-    const rows = await ctx.db
+    // Query cadence summaries and filter by sessionId
+    let rows = await ctx.db
       .query("cadenceSummaries")
       .withIndex("by_coin_cadence_ts", (q) => q.eq("coin", args.coin))
       .filter((q) => q.gte(q.field("timestamp"), since))
       .order("desc")
-      .take(500);
+      .collect();
+    
+    // Filter by sessionId if bot is running
+    if (sessionId) {
+      rows = rows.filter(r => r.sessionId === sessionId);
+    } else {
+      // No active session - return empty
+      rows = [];
+    }
+    
+    // Limit to 500 most recent
+    rows = rows.slice(0, 500);
 
     const grouped = rows.reduce(
       (acc, row) => {

@@ -33,37 +33,55 @@ export const getHistoricalPerformance = query({
 		),
 	}),
 	handler: async (ctx, args) => {
+		// Get current session - only analyze trades from active session
+		const botState = await ctx.db.query("botControl").first();
+		const sessionId = botState?.isRunning ? botState.sessionId : null;
+		
+		if (!sessionId) {
+			// No active session - return empty metrics
+			return {
+				coin: args.coin,
+				lookbackHours: args.lookbackHours ?? 24,
+				totalTrades: 0,
+				wins: 0,
+				losses: 0,
+				winRate: 0,
+				realizedPnl: 0,
+				avgTradePnl: 0,
+				avgVolatility: 0,
+				avgLatencyMs: 0,
+				byCoin: undefined,
+			};
+		}
+		
 		const lookbackHours = args.lookbackHours ?? 24;
 		const minTrades = args.minTrades ?? 1;
 		const since = Date.now() - lookbackHours * 60 * 60 * 1000;
 		const coin = args.coin;
 
-		// Fetch trades using pagination
-		const tradesRaw: Array<{
+		// Fetch trades filtered by sessionId
+		let tradesRaw: Array<{
 			coin: string;
 			side: string;
 			realizedPnl?: number;
 			latencyMs: number;
 			filters?: string;
 		}> = [];
-		let cursor: string | null = null;
-		let isDone = false;
-
-		while (!isDone) {
-			const queryBuilder = coin
-				? ctx.db
-						.query("trades")
-						.withIndex("by_coin_ts", (q) => q.eq("coin", coin))
-				: ctx.db.query("trades").withIndex("by_ts");
-
-			const result = await queryBuilder
+		
+		if (coin) {
+			const trades = await ctx.db
+				.query("trades")
+				.withIndex("by_coin_ts", (q) => q.eq("coin", coin))
 				.filter((q) => q.gte(q.field("ts"), since))
-				.order("desc")
-				.paginate({ numItems: 200, cursor: cursor ?? null });
-
-			tradesRaw.push(...result.page);
-			cursor = result.continueCursor ?? null;
-			isDone = result.isDone;
+				.collect();
+			tradesRaw = trades.filter(t => t.sessionId === sessionId);
+		} else {
+			const trades = await ctx.db
+				.query("trades")
+				.withIndex("by_session", (q) => q.eq("sessionId", sessionId))
+				.filter((q) => q.gte(q.field("ts"), since))
+				.collect();
+			tradesRaw = trades;
 		}
 
 		if (tradesRaw.length < minTrades) {

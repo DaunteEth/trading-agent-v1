@@ -9,8 +9,16 @@ import { internalMutation } from "../_generated/server";
 export const runStrategyAnalysis = internalMutation({
 	args: {},
 	handler: async (ctx) => {
-		// Query recent trades (last 6 hours)
+		// Check if bot is running - only analyze when bot is active
+		const botState = await ctx.db.query("botControl").first();
+		if (!botState?.isRunning) {
+			console.log("[StrategyAnalysis] Bot not running, skipping analysis");
+			return;
+		}
+		
+		// Query recent trades (last 6 hours) for current session
 		const since = Date.now() - 6 * 60 * 60 * 1000;
+		const sessionId = botState.sessionId;
 		
 		// Use pagination to fetch trades
 		let trades: Array<{
@@ -25,15 +33,22 @@ export const runStrategyAnalysis = internalMutation({
 		let isDone = false;
 
 		while (!isDone) {
-			const result = await ctx.db
+			let query = ctx.db
 				.query("trades")
-				.withIndex("by_ts", (q) => q.gte("ts", since))
-				.order("desc")
-				.paginate({ numItems: 200, cursor: cursor ?? null });
+				.withIndex("by_ts", (q) => q.gte("ts", since));
 			
-			trades.push(...result.page);
-			cursor = result.continueCursor ?? null;
-			isDone = result.isDone;
+			// Filter by sessionId if available
+			if (sessionId) {
+				const result = await query.order("desc").collect();
+				const filtered = result.filter(t => t.sessionId === sessionId);
+				trades.push(...filtered.slice(0, 200));
+				isDone = true;
+			} else {
+				const result = await query.order("desc").paginate({ numItems: 200, cursor: cursor ?? null });
+				trades.push(...result.page);
+				cursor = result.continueCursor ?? null;
+				isDone = result.isDone;
+			}
 		}
 
 		// Only log if we have new trades

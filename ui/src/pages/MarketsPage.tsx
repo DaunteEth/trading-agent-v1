@@ -3,24 +3,27 @@ import React from 'react';
 import { Container } from '@/components/layout/Container';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
+import { Button } from '@/components/ui/Button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/Select';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
-import { useQuery } from 'convex/react';
+import { useQuery, usePaginatedQuery } from 'convex/react';
 import { useCadenceDashboard } from '@/hooks/useCadenceDashboard';
 import { api } from '@/lib/convex';
 import { LoadingSpinner } from '@/components/common/LoadingSpinner';
-import { Skeleton } from '@/components/ui/Skeleton';
 import { PairPerformance } from '@/components/dashboard/PairPerformance';
 
 export function MarketsPage() {
 	const [selectedCoin, setSelectedCoin] = useState<string>('');
 
 	const tickersData = useQuery(api.tickers.listTickers.listTickers, {});
-	const agentRunsData = useQuery(api.agents.getAgentRuns.getAgentRuns, { limit: 50 });
+	const { results: agentRuns, status: agentRunsStatus, loadMore } = usePaginatedQuery(
+		api.agents.getAgentRuns.getAgentRuns as any,
+		{},
+		{ initialNumItems: 30 }
+	);
 
 	const tickers = tickersData ?? [];
-	const agentRuns = agentRunsData ?? [];
-	const loading = tickersData === undefined || agentRunsData === undefined;
+	const safeAgentRuns = agentRuns ?? [];
 
 	// Set default coin if none selected - use useEffect to avoid calling setState during render
 	React.useEffect(() => {
@@ -59,40 +62,6 @@ export function MarketsPage() {
 				</CardContent>
 			</Card>
 
-			{/* Active Tickers */}
-			<Card>
-				<CardHeader className="pb-2">
-					<CardTitle className="text-base font-medium">Active Tickers</CardTitle>
-				</CardHeader>
-				<CardContent className="pt-2 pb-3">
-					{loading ? (
-						<div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-2">
-							{[...Array(8)].map((_, i) => (
-								<Skeleton key={i} className="h-16" />
-							))}
-						</div>
-					) : (
-						<div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-2">
-							{tickers.map((ticker) => (
-								<Card key={ticker._id} className="border-l-2 border-l-primary">
-									<CardContent className="p-2">
-										<div className="flex items-center justify-between mb-1">
-											<span className="font-mono text-sm font-bold">{ticker.symbol}</span>
-											<Badge variant={ticker.active ? 'success' : 'outline'} className="text-[10px] px-1 py-0">
-												{ticker.active ? '✓' : '✗'}
-											</Badge>
-										</div>
-										<div className="text-[10px] text-muted-foreground">
-											{ticker.allowTrading ? 'Trading' : 'Watch-only'}
-										</div>
-									</CardContent>
-								</Card>
-							))}
-						</div>
-					)}
-				</CardContent>
-			</Card>
-
 			{/* Cadence Performance Chart */}
 			<Card>
 				<CardHeader className="pb-2">
@@ -103,7 +72,7 @@ export function MarketsPage() {
 									<SelectValue placeholder="Select Coin" />
 								</SelectTrigger>
 								<SelectContent>
-									{tickers.map((ticker) => (
+									{tickers.map((ticker: { symbol: string }) => (
 										<SelectItem key={ticker.symbol} value={ticker.symbol}>
 											{ticker.symbol}
 										</SelectItem>
@@ -165,7 +134,7 @@ export function MarketsPage() {
 									</tr>
 								</thead>
 								<tbody>
-									{agentRuns.map((run) => {
+									{safeAgentRuns.map((run) => {
 										let snapshot: any = {};
 										try {
 											snapshot = JSON.parse(run.snapshot || '{}');
@@ -194,12 +163,23 @@ export function MarketsPage() {
 									})}
 								</tbody>
 							</table>
-							{agentRuns.length === 0 && (
+							{safeAgentRuns.length === 0 && (
 								<div className="p-4 text-center text-xs text-muted-foreground">
 									No agent runs found
 								</div>
 							)}
 						</div>
+						{agentRunsStatus === "CanLoadMore" && safeAgentRuns.length > 0 && (
+							<div className="flex justify-center mt-3">
+								<Button
+									onClick={() => loadMore(20)}
+									variant="outline"
+									size="sm"
+								>
+									Load More Runs
+								</Button>
+							</div>
+						)}
 					</CardContent>
 				</Card>
 		</Container>

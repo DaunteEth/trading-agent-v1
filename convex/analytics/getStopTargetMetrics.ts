@@ -134,21 +134,41 @@ export const getStopTargetMetrics = query({
 		),
 	}),
 	handler: async (ctx, args) => {
+		// Get current session - only analyze trades from active session
+		const botState = await ctx.db.query("botControl").first();
+		const sessionId = botState?.isRunning ? botState.sessionId : null;
+		
+		if (!sessionId) {
+			// No active session - return empty metrics
+			return {
+				totalExits: 0,
+				stopHits: 0,
+				targetHits: 0,
+				partialExits: 0,
+				stopHitRate: 0,
+				targetHitRate: 0,
+				avgRealizedRR: 0,
+				byCoin: {},
+			};
+		}
+		
 		const sinceTs = args.sinceTs ?? 0;
 		const coin = args.coin;
 
-		// Query trades
-		const queryBuilder = coin
-			? ctx.db
-					.query("trades")
-					.withIndex("by_coin_ts", (q) => q.eq("coin", coin))
-			: ctx.db.query("trades").withIndex("by_ts");
-
+		// Query trades filtered by sessionId
 		let allTrades = [];
-		for await (const trade of queryBuilder) {
-			if (trade.ts >= sinceTs) {
-				allTrades.push(trade);
-			}
+		if (coin) {
+			const trades = await ctx.db
+				.query("trades")
+				.withIndex("by_coin_ts", (q) => q.eq("coin", coin))
+				.collect();
+			allTrades = trades.filter(t => t.sessionId === sessionId && t.ts >= sinceTs);
+		} else {
+			const trades = await ctx.db
+				.query("trades")
+				.withIndex("by_session", (q) => q.eq("sessionId", sessionId))
+				.collect();
+			allTrades = trades.filter(t => t.ts >= sinceTs);
 		}
 
 		// Sort chronologically

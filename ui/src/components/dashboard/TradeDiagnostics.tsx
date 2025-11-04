@@ -1,32 +1,26 @@
 import { useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
-import { useQuery } from 'convex/react';
+import { usePaginatedQuery, useQuery } from 'convex/react';
 import { api } from '@/lib/convex';
 import { LoadingSpinner } from '@/components/common/LoadingSpinner';
 
-interface AgentRun {
-	_id: string;
-	coin: string;
-	timestamp: number;
-	rationale: string;
-	snapshot: string;
-	toolCalls: Array<{
-		name: string;
-		latencyMs?: number;
-		payload?: string;
-	}>;
-}
-
 export function TradeDiagnostics() {
 	const [selectedCoin, setSelectedCoin] = useState<string>('all');
+	const config = useQuery(api.dashboard.getBotConfig.getBotConfig, {});
 	
-	const runsData = useQuery(api.agents.getAgentRuns.getAgentRuns, {
-		limit: 20,
-	});
+	// OPTIMIZED: Limit to 25 runs to reduce polling overhead
+	// Note: Using 'as any' because getAgentRuns uses manual pagination that returns null for continueCursor
+	const { results: runs } = usePaginatedQuery(
+		api.agents.getAgentRuns.getAgentRuns as any,
+		{},
+		{ initialNumItems: 25 }
+	);
 	
-	const runs = runsData ?? [];
-	const loading = runsData === undefined;
+	const loading = runs === undefined || config === undefined;
+	const cooldownEnabled = config?.features?.cooldownEnabled ?? true;
+	const staleDataEnabled = config?.features?.staleDataEnabled ?? true;
+	const safeRuns = runs ?? [];
 
 	// Parse rationale to extract blocking reasons
 	function parseBlockingReasons(rationale: string): string[] {
@@ -45,13 +39,15 @@ export function TradeDiagnostics() {
 		if (rationale.includes('historyGate') || rationale.includes('Insufficient price history')) {
 			reasons.push('Insufficient History');
 		}
-		if (rationale.includes('momentumGate') || rationale.includes('Momentum thresholds')) {
+		if (rationale.includes('momentumGate') || rationale.includes('Momentum thresholds') || rationale.includes('momentumGate=ON')) {
 			reasons.push('Momentum Thresholds');
 		}
-		if (rationale.includes('cooldown') || rationale.includes('Cooldown')) {
+		// Only show cooldown if feature is enabled
+		if (cooldownEnabled && (rationale.includes('cooldown') || rationale.includes('Cooldown') || rationale.includes('cooldown=ON'))) {
 			reasons.push('Cooldown Active');
 		}
-		if (rationale.includes('stale') || rationale.includes('Stale data')) {
+		// Only show stale data if feature is enabled
+		if (staleDataEnabled && (rationale.includes('stale') || rationale.includes('Stale data') || rationale.includes('stale data'))) {
 			reasons.push('Stale Market Data');
 		}
 		
@@ -62,15 +58,16 @@ export function TradeDiagnostics() {
 		return reasons;
 	}
 
-	// Get unique coins
-	const coins = Array.from(new Set(runs.map(r => r.coin))).sort();
+	// Get unique coins - filter out undefined/null coins
+	const coins = Array.from(new Set(safeRuns.map(r => r.coin).filter(Boolean))).sort();
 	const filteredRuns = selectedCoin === 'all' 
-		? runs 
-		: runs.filter(r => r.coin === selectedCoin);
+		? safeRuns 
+		: safeRuns.filter(r => r.coin === selectedCoin);
 
 	// Group by blocking reason
 	const blockingStats: Record<string, number> = {};
-	runs.forEach(run => {
+	safeRuns.forEach(run => {
+		if (!run || !run.rationale) return;
 		const reasons = parseBlockingReasons(run.rationale);
 		if (reasons.length === 0) {
 			blockingStats['Unknown'] = (blockingStats['Unknown'] || 0) + 1;
@@ -81,7 +78,7 @@ export function TradeDiagnostics() {
 		}
 	});
 
-	if (loading && runs.length === 0) {
+	if (loading) {
 		return (
 			<Card>
 				<CardHeader>
@@ -89,6 +86,23 @@ export function TradeDiagnostics() {
 				</CardHeader>
 				<CardContent>
 					<LoadingSpinner />
+				</CardContent>
+			</Card>
+		);
+	}
+
+	// Show empty state if no runs (bot stopped or no decisions yet)
+	if (safeRuns.length === 0) {
+		return (
+			<Card>
+				<CardHeader>
+					<CardTitle>Trade Diagnostics</CardTitle>
+				</CardHeader>
+				<CardContent>
+					<div className="text-center text-muted-foreground py-8">
+						<p className="text-sm">No agent runs found.</p>
+						<p className="text-xs mt-2">Start the bot to see trade diagnostics.</p>
+					</div>
 				</CardContent>
 			</Card>
 		);
@@ -112,6 +126,12 @@ export function TradeDiagnostics() {
 				</div>
 			</CardHeader>
 			<CardContent className="space-y-4">
+				{/* Feature Status */}
+				<div className="flex gap-2 text-xs text-muted-foreground mb-2">
+					{!cooldownEnabled && <Badge variant="outline" className="text-xs">Cooldown Disabled</Badge>}
+					{!staleDataEnabled && <Badge variant="outline" className="text-xs">Stale Check Disabled</Badge>}
+				</div>
+				
 				{/* Blocking Stats */}
 				<div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
 					{Object.entries(blockingStats)
@@ -129,6 +149,7 @@ export function TradeDiagnostics() {
 					<h3 className="text-sm font-semibold mb-2">Recent Decisions ({filteredRuns.length})</h3>
 					<div className="space-y-2 max-h-[300px] overflow-y-auto">
 						{filteredRuns.slice(0, 10).map((run) => {
+							if (!run || !run.rationale) return null;
 							const reasons = parseBlockingReasons(run.rationale);
 							const isHold = run.rationale.includes('HOLD') || run.rationale.includes('Hold');
 							
@@ -142,9 +163,9 @@ export function TradeDiagnostics() {
 											<Badge variant={isHold ? 'outline' : 'success'} className="text-xs">
 												{isHold ? 'HOLD' : 'ACTIVE'}
 											</Badge>
-											<span className="font-medium">{run.coin}</span>
+											<span className="font-medium">{run.coin || 'UNKNOWN'}</span>
 											<span className="text-muted-foreground">
-												{new Date(run.timestamp).toLocaleTimeString()}
+												{run.timestamp ? new Date(run.timestamp).toLocaleTimeString() : 'N/A'}
 											</span>
 										</div>
 									</div>
@@ -158,7 +179,7 @@ export function TradeDiagnostics() {
 										</div>
 									)}
 									<p className="text-muted-foreground mt-2 line-clamp-2 text-xs">
-										{run.rationale.substring(0, 150)}...
+										{run.rationale.substring(0, 150)}{run.rationale.length > 150 ? '...' : ''}
 									</p>
 								</div>
 							);

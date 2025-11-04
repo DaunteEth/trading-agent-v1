@@ -21,7 +21,7 @@ export function TickerBar() {
 	}
 
 	return (
-		<div className="flex items-center gap-3 overflow-x-auto pb-1 border-b border-border">
+		<div className="flex items-center justify-between px-4 overflow-x-auto pb-1 border-b border-border">
 			{enriched.map((item) => (
 				<div
 					key={item.symbol}
@@ -34,8 +34,10 @@ export function TickerBar() {
 					<span className="font-mono text-sm font-medium">{item.symbol}</span>
 					<span className="text-xs text-muted-foreground">
 						${item.lastPrice > 0
-							? item.lastPrice.toFixed(item.lastPrice > 1000 ? 0 : 2)
-							: '-'}
+							? item.lastPrice >= 100000
+								? item.lastPrice.toLocaleString('en-US', { maximumFractionDigits: 0, minimumFractionDigits: 0 })
+								: item.lastPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+							: '-.--'}
 					</span>
 				</div>
 			))}

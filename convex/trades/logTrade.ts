@@ -22,11 +22,24 @@ export const logTrade = mutation({
 			stopPrice: v.optional(v.number()),
 			targetPrice: v.optional(v.number()),
 			entryPrice: v.optional(v.number()),
+			sessionId: v.optional(v.string()),
 		}),
 	},
 	returns: v.null(),
 	handler: async (ctx, args) => {
-		await ctx.db.insert("trades", args.trade);
+		// Auto-attach sessionId if not provided and bot is running
+		let sessionId = args.trade.sessionId;
+		if (!sessionId) {
+			const botState = await ctx.db.query("botControl").first();
+			if (botState?.isRunning) {
+				sessionId = botState.sessionId;
+			}
+		}
+		
+		await ctx.db.insert("trades", {
+			...args.trade,
+			sessionId,
+		});
 		return null;
 	},
 });
